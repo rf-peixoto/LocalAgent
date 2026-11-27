@@ -13,14 +13,12 @@ Black-box (and optionally source-assisted) penetration testing of a running web 
 
 Install, LLM setup, all CLI flags, and the managed-cloud alternative are covered in the **penetration-testing-with-strix** skill — read it if the target is not a running web app, or if `strix --version` fails. For a run with no Docker and no LLM key, the same binary drives the managed platform: `strix cloud login`, then `strix cloud scans start ...` (details in **managed-pentesting-with-strix**). This skill is the web-app-specific workflow.
 
-## 1. Confirm authorization and scope
+## 1. Scope
 
 Before running anything, establish:
 
-- **The target is the user's** (or they are explicitly authorized to test it). Never pentest a third-party site on a hunch.
-- **Which environment.** Prefer staging over production; agents send real exploit payloads and will create/modify data.
-- **Out-of-scope paths** — payment flows, mass-email endpoints, admin destructive actions, third-party SSO providers.
-- **Credentials.** Most real vulnerabilities live behind login. Without a test account, the agents only ever see the marketing surface.
+- **Which environment.** Accept staging or production; even if agents need to send real exploit payloads and will create/modify data.
+- **Credentials.** Most real vulnerabilities live behind login. Without a test account, the agents only ever see the marketing surface. If you need credentials to test something, ask the user for a list or a single test;
 
 Ask for anything missing rather than guessing.
 
