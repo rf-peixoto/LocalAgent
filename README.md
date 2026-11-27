@@ -115,12 +115,20 @@ include: [references/cheatsheet.md]    # optional: other files in the folder to 
 Instructions for the model…
 ```
 
-- **New folders appear by themselves.** The menu re-scans when you open it, and ⟳ forces a scan.
-- **Picking skills.** Use the **SKILLS** menu in the header (filterable) to choose skills per chat. A persona's `skills:` list switches them on by default.
+- **New folders appear by themselves.** The library re-checks the folder when you open it, and ⟳ forces a scan.
+- **The Skill library** opens with the **SKILLS** button in the header or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>. It's built for large collections (tested with 850 skills):
+  - **Search** matches every word you type in the name, description or folder, ignores accents (`revisao` finds "Revisão"), highlights matches and puts name matches first.
+  - **Folders** on the left (a drop-down on phones), with how many skills each holds and how many are selected.
+  - **Filters:** All, Selected, ☆ Favorites, Recent, and Loaded in this chat. Sort by best match, name, folder or size.
+  - **Preview** a skill's full instructions by clicking its row or pressing →.
+  - **Keyboard:** ↓ from the search box into the list, ↑/↓ to move, Space to select, F to favorite, / to search again, Esc to close.
+  - **The footer** lists your selection (× to remove) and its total size, with a warning when it would use a large share of the model's context.
+- **Selected skills** also appear as chips above the message box; × turns one off.
+- **Picking per persona.** A persona's `skills:` list switches skills on by default.
 - **Sent once per chat.** A skill is sent with the first message after you select it and stays in the model's context from then on. It's sent again only if its file changes, or if the conversation restarts (editing the first message, or LM Studio forgetting the chat). Switching a skill off sends a one-line note telling the model to stop applying it.
-- **What you see.** The menu shows each skill's approximate size in tokens and whether it's already in context. Your message shows `＋ name` when a skill was loaded with it.
+- **What you see.** Each skill shows its approximate size in tokens and whether it's already loaded in this chat. Your message shows `＋ name` when a skill was loaded with it.
 - **Other files.** Files in the folder that aren't listed in `include` are not sent; a local model can't open files by itself.
-- **Problems.** Broken skills (a bad header, an include that's missing) are listed in the menu with the reason.
+- **Problems.** Broken skills (a bad header, an include that's missing) are listed in the library with the reason.
 
 ## Reasoning control
 

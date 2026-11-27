@@ -46,17 +46,7 @@
       </div>
       <div class="top-right">
         <div id="ctxMeter" class="ctx" hidden><span class="ctx-text"></span><span class="ctx-bar"><span class="ctx-fill"></span></span></div>
-        <div class="menu-wrap" id="skillsWrap">
-          <button id="skillsBtn" class="chip-btn" title="Skills from the skills/ folder to use in this chat"><span class="lbl lbl-skills">SKILLS</span> <span id="skillsCount" class="count">0</span></button>
-          <div id="skillsMenu" class="menu skills-menu" hidden>
-            <div class="skills-top">
-              <input id="skillSearch" type="search" placeholder="Filter skills…" autocomplete="off">
-              <button id="skillRescan" type="button" class="icon-btn" title="Re-scan the skills folder">⟳</button>
-            </div>
-            <div id="skillList" class="skill-list"></div>
-            <div id="skillFoot" class="menu-note"></div>
-          </div>
-        </div>
+        <button id="skillsBtn" class="chip-btn" title="Skill library (Ctrl+Shift+L)"><span class="lbl lbl-skills">SKILLS</span> <span id="skillsCount" class="count">0</span></button>
         <div class="menu-wrap" id="toolsWrap" hidden>
           <button id="toolsBtn" class="chip-btn" title="Tools (MCP) the model may use in this chat"><span class="lbl">TOOLS</span> <span id="toolsCount" class="count">0</span></button>
           <div id="toolsMenu" class="menu tools-menu" hidden></div>
@@ -112,6 +102,7 @@
         <span class="muted">— sending replaces this message and everything after it.</span>
         <button id="cancelEdit" type="button" class="btn ghost small"><span>Cancel (Esc)</span></button>
       </div>
+      <div id="activeSkills" class="chips active-skills" hidden></div>
       <div id="attachments" class="chips"></div>
       <div class="input-row">
         <button id="attachBtn" class="icon-btn" title="Attach files (text, code, PDF, images)" aria-label="Attach files">⊕</button>
@@ -126,6 +117,46 @@
 </div>
 
 <div id="dropOverlay" hidden><div>DROP FILES TO UPLOAD</div></div>
+
+<dialog id="skillsDlg" class="skills-dlg" aria-label="Skill library">
+  <div class="sk-wrap">
+    <header class="sk-head">
+      <h2>// Skills</h2>
+      <div class="sk-search">
+        <input id="skQ" type="search" placeholder="Search skills by name, description or folder…" autocomplete="off" spellcheck="false">
+        <span id="skCount" class="sk-count"></span>
+      </div>
+      <button id="skRescan" type="button" class="icon-btn" title="Re-scan the skills folder">⟳</button>
+      <button id="skClose" type="button" class="icon-btn" title="Close (Esc)">✕</button>
+    </header>
+    <nav class="sk-bar">
+      <div id="skTabs" class="sk-tabs" role="tablist"></div>
+      <select id="skCatSelect" class="sk-catselect" aria-label="Folder"></select>
+      <label class="sk-sort">Sort
+        <select id="skSort">
+          <option value="relevance">Best match</option>
+          <option value="name">Name</option>
+          <option value="folder">Folder</option>
+          <option value="size">Size</option>
+        </select>
+      </label>
+    </nav>
+    <div class="sk-body">
+      <aside id="skTree" class="sk-tree" aria-label="Folders"></aside>
+      <section id="skList" class="sk-list" aria-label="Skills"></section>
+    </div>
+    <footer class="sk-foot">
+      <div id="skSelected" class="sk-selected"></div>
+      <div class="sk-foot-row">
+        <div id="skBudget" class="sk-budget"></div>
+        <span class="spacer"></span>
+        <span class="sk-keys muted">↑↓ move · Space select · → preview · F favorite · / search</span>
+        <button id="skClear" type="button" class="btn ghost small"><span>Clear selection</span></button>
+        <button id="skDone" type="button" class="btn primary small"><span>Done</span></button>
+      </div>
+    </footer>
+  </div>
+</dialog>
 
 <dialog id="settingsDlg">
   <form method="dialog" id="settingsForm">
@@ -300,6 +331,7 @@
       <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Search chats</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd></td><td>Copy the last code block</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>M</kbd></td><td>Start / stop voice input</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></td><td>Skill library</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>This help</td></tr>
     </table>
     <p class="muted">Files: drop anywhere, paste screenshots, or use ⊕. Text files in Windows-1252 or UTF-16 are converted automatically.</p>

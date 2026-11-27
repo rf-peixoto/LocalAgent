@@ -709,7 +709,21 @@ def test_integration():
 @app.get("/api/skills")
 def list_skills():
     skills, errors = SKILLS.public_list()
-    return jsonify({"skills": skills, "errors": errors, "folder": CFG["skills_dir"]})
+    # Big libraries: the browser re-checks often, so answer "304 Not Modified" when nothing changed.
+    if request.headers.get("If-None-Match") == SKILLS.etag:
+        return Response(status=304, headers={"ETag": SKILLS.etag, "Cache-Control": "no-cache"})
+    resp = jsonify({"skills": skills, "errors": errors, "folder": CFG["skills_dir"]})
+    resp.headers["ETag"] = SKILLS.etag
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.get("/api/skills/content")
+def skill_content():
+    text = SKILLS.content(request.args.get("id", ""))
+    if text is None:
+        return jsonify({"error": "Skill not found."}), 404
+    return jsonify({"content": text})
 
 
 @app.post("/api/upload")

@@ -311,6 +311,7 @@ class SkillStore:
         self._snap = None
         self.skills = {}
         self.errors = []
+        self.etag = '"empty"'
 
     def _skill_files(self):
         if not self.folder.is_dir():
@@ -337,6 +338,7 @@ class SkillStore:
             if snap != self._snap:
                 self._load(files)
                 self._snap = _snapshot(self._watch_paths(files))
+                self.etag = '"' + hashlib.sha256(repr(self._snap).encode()).hexdigest()[:16] + '"'
             return self.skills
 
     def _load(self, files):
@@ -379,6 +381,10 @@ class SkillStore:
         self.skills, self.errors = dict(sorted(skills.items())), errors
         for e in errors:
             print(f"[skills] {e['id']}: {e['error']}")
+
+    def content(self, sid):
+        s = self.get().get(sid)
+        return s["content"] if s else None
 
     def public_list(self):
         skills = self.get()

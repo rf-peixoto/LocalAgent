@@ -199,7 +199,7 @@ function loadPrefs() {
     markdown: CONFIG.markdown, show_stats: CONFIG.show_stats, show_reasoning: CONFIG.show_reasoning,
     fix_encoding: CONFIG.fix_encoding, enter_sends: true, effects: true, font_size: "m", user_personas: [],
     tts_engine: "kokoro", tts_speed: CONFIG.tts?.speed || 1, voice_pt: CONFIG.tts?.defaults?.pt || "pf_dora",
-    voice_en: CONFIG.tts?.defaults?.en || "af_heart", stt_lang: "",
+    voice_en: CONFIG.tts?.defaults?.en || "af_heart", stt_lang: "", skill_favs: [], skill_recent: [],
   };
   try { PREFS = { ...defaults, ...JSON.parse(localStorage.getItem("llmchat-prefs") || "{}") }; }
   catch { PREFS = defaults; }
@@ -768,13 +768,22 @@ function syncReasoningSelect() {
 }
 
 /* ======================================================================= skills */
+let skillsEtag = null;
+const SK = { q: "", terms: [], tab: "all", cat: "", sort: "relevance", limit: 150, open: new Set(), tree: new Set([""]), previews: new Map() };
+
+const fold = t => (t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
 async function loadSkills() {
   try {
-    const r = await fetch("/api/skills");
-    if (!r.ok) return;
-    const data = await r.json();
-    SKILLS = data.skills || [];
-    skillErrors = data.errors || [];
+    const r = await fetch("/api/skills", { headers: skillsEtag ? { "If-None-Match": skillsEtag } : {} });
+    if (r.status === 200) {
+      const data = await r.json();
+      skillsEtag = r.headers.get("ETag");
+      SKILLS = (data.skills || []).map(sk => ({ ...sk, _name: fold(sk.name), _id: fold(sk.id),
+        _hay: fold(`${sk.name} ${sk.id} ${sk.description} ${sk.category}`) }));
+      skillErrors = data.errors || [];
+      SK.previews.clear();
+    }
   } catch { /* offline: keep the last list */ }
   renderSkillsMenu();
 }
@@ -785,43 +794,304 @@ function skillsInContext() {
   return current.messages.filter(m => m.role === "assistant").at(-1)?.skills_ctx || {};
 }
 
+const skillById = id => SKILLS.find(s => s.id === id);
+
+async function setSkill(id, on) {
+  const set = new Set(current.skills || []);
+  on ? set.add(id) : set.delete(id);
+  current.skills = SKILLS.map(x => x.id).filter(x => set.has(x));
+  if (on) { PREFS.skill_recent = [id, ...(PREFS.skill_recent || []).filter(x => x !== id)].slice(0, 30); savePrefs(); }
+  if (current.messages.length) await persist(current, { touch: false });
+  renderSkillsMenu();
+}
+
+function toggleFavorite(id) {
+  const favs = new Set(PREFS.skill_favs || []);
+  favs.has(id) ? favs.delete(id) : favs.add(id);
+  PREFS.skill_favs = [...favs];
+  savePrefs();
+  renderSkillLibrary();
+}
+
+/** Header button count + the removable chips above the message box (+ the dialog, if open). */
 function renderSkillsMenu() {
   if (!current) return;
+  const active = (current.skills || []).map(skillById).filter(Boolean);
+  $("#skillsCount").textContent = active.length;
+  $("#skillsBtn").classList.toggle("on", active.length > 0);
+  $("#skillsBtn").title = `Skill library (Ctrl+Shift+L) — ${SKILLS.length} available` + (active.length ? `, ${active.length} on in this chat` : "");
+  const row = $("#activeSkills");
+  row.replaceChildren();
+  row.hidden = !active.length;
+  const MAX = 8;
+  for (const sk of active.slice(0, MAX)) {
+    row.append(el("span", { class: "chip skill-chip", title: sk.description || sk.id },
+      el("span", { class: "k", text: "skill" }), el("span", { class: "n", text: sk.name }),
+      el("button", { class: "x", type: "button", title: "Turn off for this chat", text: "×", onclick: () => setSkill(sk.id, false) })));
+  }
+  if (active.length > MAX) row.append(el("button", { type: "button", class: "chip skill-more", text: `+${active.length - MAX} more`,
+    onclick: () => openSkillLibrary("selected") }));
+  if ($("#skillsDlg").open) renderSkillLibrary();
+}
+
+/* ---------- search: every word must match; name matches rank first; accents ignored */
+function skillScore(sk) {
+  let score = 0;
+  for (const t of SK.terms) {
+    if (!sk._hay.includes(t)) return -1;
+    if (sk._name.startsWith(t)) score += 8;
+    else if (sk._name.includes(" " + t) || sk._name.includes("-" + t)) score += 6;
+    else if (sk._name.includes(t)) score += 5;
+    else if (sk._id.includes(t)) score += 3;
+    else score += 1;
+  }
+  return score;
+}
+
+/** Text with search matches wrapped in <mark>, matching accent-insensitively. */
+function highlight(text, terms) {
+  text = text || "";
+  if (!terms.length) return document.createTextNode(text);
+  const chars = [...text];
+  let folded = "";
+  const map = [];
+  chars.forEach((c, i) => { const f = fold(c); for (let k = 0; k < f.length; k++) map.push(i); folded += f; });
+  const marks = new Array(chars.length).fill(false);
+  for (const t of terms) {
+    let from = 0, at;
+    while (t && (at = folded.indexOf(t, from)) >= 0) {
+      for (let k = at; k < at + t.length; k++) marks[map[k]] = true;
+      from = at + t.length;
+    }
+  }
+  const frag = document.createDocumentFragment();
+  let buf = "", on = false;
+  const flush = () => { if (buf) frag.append(on ? el("mark", { text: buf }) : document.createTextNode(buf)); buf = ""; };
+  chars.forEach((c, i) => { if (marks[i] !== on) { flush(); on = marks[i]; } buf += c; });
+  flush();
+  return frag;
+}
+
+function skillMatches() {
+  const ctx = skillsInContext();
+  const on = new Set(current.skills || []);
+  const favs = new Set(PREFS.skill_favs || []);
+  const recent = PREFS.skill_recent || [];
+  let list = SKILLS;
+  if (SK.tab === "selected") list = list.filter(s => on.has(s.id));
+  else if (SK.tab === "favorites") list = list.filter(s => favs.has(s.id));
+  else if (SK.tab === "recent") list = recent.map(skillById).filter(Boolean);
+  else if (SK.tab === "context") list = list.filter(s => ctx[s.id]);
+  if (SK.cat) list = list.filter(s => s.category === SK.cat || s.category.startsWith(SK.cat + "/"));
+  const scored = [];
+  for (const s of list) { const sc = SK.terms.length ? skillScore(s) : 0; if (sc >= 0) scored.push([sc, s]); }
+  const nat = (x, y) => x.localeCompare(y, undefined, { numeric: true, sensitivity: "base" });   // "Yara 2" before "Yara 11"
+  const by = {
+    relevance: (a, b) => (b[0] - a[0]) || nat(a[1].category, b[1].category) || nat(a[1].name, b[1].name),
+    name: (a, b) => nat(a[1].name, b[1].name),
+    folder: (a, b) => nat(a[1].id, b[1].id),
+    size: (a, b) => b[1].tokens - a[1].tokens,
+  };
+  if (SK.tab !== "recent" || SK.terms.length) scored.sort(by[SK.sort] || by.relevance);
+  return scored.map(x => x[1]);
+}
+
+/* ---------- category tree (counts include sub-folders) */
+function skillTree() {
+  const root = { path: "", name: "All skills", count: 0, sel: 0, kids: new Map() };
+  const on = new Set(current.skills || []);
+  for (const s of SKILLS) {
+    let node = root;
+    node.count++; if (on.has(s.id)) node.sel++;
+    const parts = s.category ? s.category.split("/") : ["(top level)"];
+    let path = "";
+    for (const part of parts) {
+      path = path ? `${path}/${part}` : part;
+      if (!node.kids.has(part)) node.kids.set(part, { path: s.category ? path : "", name: part, count: 0, sel: 0, kids: new Map(), top: !s.category });
+      node = node.kids.get(part);
+      node.count++; if (on.has(s.id)) node.sel++;
+    }
+  }
+  return root;
+}
+
+function renderSkillTree(root) {
+  const box = $("#skTree");
+  const sel = $("#skCatSelect");
+  box.replaceChildren();
+  sel.replaceChildren();
+  const walk = (node, depth) => {
+    const hasKids = node.kids.size > 0 && depth >= 0;
+    const expanded = SK.tree.has(node.path) || depth < 0;
+    if (!node.top || depth < 0) {
+      const row = el("div", { class: "sk-node" + (SK.cat === node.path && (depth < 0 || node.path) ? " on" : ""), style: `padding-left:${8 + Math.max(depth, 0) * 14}px` });
+      const tw = el("button", { type: "button", class: "sk-twist", text: hasKids ? (expanded ? "▾" : "▸") : "", tabindex: "-1" });
+      if (hasKids) tw.onclick = e => { e.stopPropagation(); expanded ? SK.tree.delete(node.path) : SK.tree.add(node.path); renderSkillTree(root); };
+      row.append(...[tw, el("span", { class: "sk-node-name", text: node.name }),
+        node.sel ? el("span", { class: "sk-node-sel", text: `${node.sel}✓`, title: `${node.sel} selected in here` }) : null,
+        el("span", { class: "sk-node-count", text: node.count })].filter(Boolean));
+      row.onclick = () => { SK.cat = node.path; SK.limit = 150; if (hasKids) SK.tree.add(node.path); renderSkillLibrary(); };
+      box.append(row);
+      sel.append(el("option", { value: node.path, text: `${" ".repeat(Math.max(depth, 0))}${node.name} (${node.count})` }));
+    }
+    if (expanded) for (const kid of [...node.kids.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))) if (!kid.top) walk(kid, depth + 1);
+  };
+  walk(root, -1);
+  sel.value = SK.cat;
+}
+
+/* ---------- the dialog */
+function openSkillLibrary(tab) {
+  if (tab) SK.tab = tab;
+  SK.limit = 150;
+  const dlg = $("#skillsDlg");
+  if (!dlg.open) dlg.showModal();
+  loadSkills();
+  renderSkillLibrary();
+  if (!isTouch()) { $("#skQ").focus(); $("#skQ").select(); }
+}
+
+function renderSkillLibrary() {
+  if (!$("#skillsDlg").open || !current) return;
   const on = new Set(current.skills || []);
   const ctx = skillsInContext();
-  const q = $("#skillSearch").value.trim().toLowerCase();
-  const list = $("#skillList");
+  const favs = new Set(PREFS.skill_favs || []);
+  const counts = { all: SKILLS.length, selected: on.size, favorites: SKILLS.filter(s => favs.has(s.id)).length,
+    recent: (PREFS.skill_recent || []).filter(skillById).length, context: Object.keys(ctx).length };
+  const labels = { all: "All", selected: "Selected", favorites: "☆ Favorites", recent: "Recent", context: "Loaded in this chat" };
+  $("#skTabs").replaceChildren(...Object.keys(labels).map(k => el("button", { type: "button", role: "tab", class: "sk-tab" + (SK.tab === k ? " on" : ""),
+    "aria-selected": SK.tab === k ? "true" : "false", onclick: () => { SK.tab = k; SK.limit = 150; renderSkillLibrary(); } },
+    el("span", { text: labels[k] }), el("span", { class: "sk-tab-n", text: counts[k] }))));
+  $("#skQ").placeholder = `Search ${SKILLS.length} skills by name, description or folder…  ( / )`;
+  renderSkillTree(skillTree());
+
+  const results = skillMatches();
+  $("#skCount").textContent = SK.terms.length || SK.cat || SK.tab !== "all" ? `${results.length} found` : "";
+  const list = $("#skList");
+  const keepFocus = document.activeElement?.closest?.(".sk-row")?.dataset.id;
   list.replaceChildren();
-  const shown = SKILLS.filter(s => !q || `${s.name} ${s.id} ${s.description}`.toLowerCase().includes(q));
-  if (!SKILLS.length) list.append(el("div", { class: "menu-note", text: "No skills yet. Add folders with a SKILL.md to the server's skills/ folder — they appear here automatically." }));
-  else if (!shown.length) list.append(el("div", { class: "menu-note", text: "No skill matches the filter." }));
-  let lastCat = null;
-  for (const s of shown) {
-    if (s.category !== lastCat) { list.append(el("div", { class: "menu-head", text: s.category || "skills" })); lastCat = s.category; }
-    const cb = el("input", { type: "checkbox" });
-    cb.checked = on.has(s.id);
-    cb.onchange = async () => {
-      const set = new Set(current.skills || []);
-      cb.checked ? set.add(s.id) : set.delete(s.id);
-      current.skills = SKILLS.map(x => x.id).filter(id => set.has(id));
-      if (current.messages.length) await persist(current, { touch: false });
-      renderSkillsMenu();
-    };
-    const state = ctx[s.id] ? (ctx[s.id] === s.hash ? "in context" : "updated — will re-send") : on.has(s.id) ? "sent with next message" : "";
-    const files = s.files?.length ? `\nOther files in the folder (not sent unless listed in 'include'): ${s.files.join(", ")}` : "";
-    list.append(el("label", { class: "skill-opt", title: `${s.id}${s.includes?.length ? " · includes " + s.includes.join(", ") : ""}${files}` }, cb,
-      el("span", { class: "skill-main" }, el("span", { class: "skill-name", text: s.name }),
-        s.description ? el("span", { class: "skill-desc", text: s.description }) : null),
-      el("span", { class: "skill-meta" }, el("span", { text: `~${fmtK(s.tokens)} tok` }), state ? el("span", { class: "skill-state", text: state }) : null)));
+  if (!SKILLS.length) list.append(el("div", { class: "sk-empty", text: `No skills yet. Add folders with a SKILL.md to the server's ${"skills/"} folder — they appear here automatically.` }));
+  else if (!results.length) list.append(el("div", { class: "sk-empty", text: SK.tab === "favorites" && !SK.terms.length ? "No favorites yet — click ☆ on a skill to add it." :
+    SK.tab === "context" && !SK.terms.length ? "No skills have been sent in this chat yet." : "Nothing matches. Try fewer or different words." }));
+  for (const sk of results.slice(0, SK.limit)) list.append(skillRow(sk, on.has(sk.id), ctx[sk.id], favs.has(sk.id)));
+  if (results.length > SK.limit) list.append(el("button", { type: "button", class: "btn ghost small sk-more", onclick: () => { SK.limit += 300; renderSkillLibrary(); } },
+    el("span", { text: `Show more (${results.length - SK.limit} left)` })));
+  for (const e of skillErrors) if (!SK.terms.length || fold(e.id).includes(SK.terms[0]))
+    list.append(el("div", { class: "sk-error", text: `⚠ ${e.id}: ${e.error}` }));
+  if (keepFocus) list.querySelector(`.sk-row[data-id="${CSS.escape(keepFocus)}"]`)?.focus();
+
+  // selection + token budget
+  const selected = [...on].map(skillById).filter(Boolean);
+  $("#skSelected").replaceChildren(...selected.map(sk => el("span", { class: "chip skill-chip", title: sk.id },
+    el("span", { class: "n", text: sk.name }), el("button", { class: "x", type: "button", title: "Deselect", text: "×", onclick: () => setSkill(sk.id, false) }))));
+  $("#skSelected").hidden = !selected.length;
+  const tokens = selected.reduce((n, sk) => n + sk.tokens, 0);
+  const max = currentModelInfo()?.context_length;
+  const share = max ? tokens / max : null;
+  const budget = $("#skBudget");
+  budget.className = "sk-budget" + ((share ?? tokens / 32000) >= 0.25 ? " warn" : "");
+  budget.textContent = selected.length
+    ? `${selected.length} selected · ~${fmtK(tokens)} tokens` + (max ? ` · ${(share * 100).toFixed(share < 0.1 ? 1 : 0)}% of the model's ${fmtK(max)} context` : "") +
+      ((share ?? tokens / 32000) >= 0.25 ? " — that's a lot; the model has less room for the conversation." : "")
+    : "Nothing selected. Selected skills are sent once per chat and stay in the model's context.";
+}
+
+function skillRow(sk, selected, ctxHash, fav) {
+  const state = ctxHash ? (ctxHash === sk.hash ? "loaded" : "changed — re-sends") : selected ? "sends with next message" : "";
+  const cb = el("input", { type: "checkbox", tabindex: "-1", "aria-label": `Use ${sk.name}` });
+  cb.checked = selected;
+  cb.onchange = () => setSkill(sk.id, cb.checked);
+  const star = el("button", { type: "button", class: "sk-star" + (fav ? " on" : ""), tabindex: "-1", title: fav ? "Remove from favorites" : "Add to favorites (F)",
+    text: fav ? "★" : "☆", onclick: e => { e.stopPropagation(); toggleFavorite(sk.id); } });
+  const expanded = SK.open.has(sk.id);
+  const row = el("div", { class: "sk-row" + (selected ? " sel" : "") + (expanded ? " open" : ""), tabindex: "0", "data-id": sk.id, role: "option", "aria-selected": selected ? "true" : "false" },
+    cb,
+    el("div", { class: "sk-main" },
+      el("div", { class: "sk-title" }, el("span", { class: "sk-name" }, highlight(sk.name, SK.terms)),
+        el("span", { class: "sk-id" }, highlight(sk.id, SK.terms))),
+      sk.description ? el("div", { class: "sk-desc" }, highlight(sk.description, SK.terms)) : null),
+    el("div", { class: "sk-side" }, el("span", { class: "sk-tok", text: `~${fmtK(sk.tokens)} tok` }), state ? el("span", { class: "sk-state", text: state }) : null),
+    star);
+  row.addEventListener("click", e => {
+    if (e.target.closest("input, button")) return;
+    if (e.target.closest(".sk-preview")) return;
+    toggleSkillPreview(sk.id);
+  });
+  if (expanded) row.append(skillPreview(sk));
+  return row;
+}
+
+function skillPreview(sk) {
+  const box = el("div", { class: "sk-preview" });
+  const body = el("pre", { class: "sk-preview-body", text: SK.previews.get(sk.id) ?? "Loading…" });
+  const facts = [sk.includes?.length ? `includes: ${sk.includes.join(", ")}` : "", sk.files?.length ? `other files (not sent): ${sk.files.slice(0, 8).join(", ")}${sk.files.length > 8 ? "…" : ""}` : ""].filter(Boolean);
+  box.append(body);
+  if (facts.length) box.append(el("div", { class: "sk-preview-facts", text: facts.join(" · ") }));
+  if (!SK.previews.has(sk.id)) {
+    fetch(`/api/skills/content?id=${encodeURIComponent(sk.id)}`).then(r => r.json()).then(d => {
+      SK.previews.set(sk.id, d.content ?? d.error ?? "");
+      body.textContent = SK.previews.get(sk.id);
+    }).catch(() => { body.textContent = "Could not load the skill."; });
   }
-  for (const e of skillErrors) list.append(el("div", { class: "menu-note warn", text: `⚠ ${e.id}: ${e.error}` }));
-  const active = SKILLS.filter(s => on.has(s.id));
-  const tokens = active.reduce((n, s) => n + s.tokens, 0);
-  $("#skillFoot").textContent = active.length
-    ? `${active.length} selected · ~${fmtK(tokens)} tokens, sent once per chat (again only if a file changes).`
-    : "Selected skills are sent once per chat and stay in the model's context.";
-  $("#skillsCount").textContent = on.size;
-  $("#skillsBtn").classList.toggle("on", on.size > 0);
+  return box;
+}
+
+function toggleSkillPreview(id, force) {
+  const open = force ?? !SK.open.has(id);
+  open ? SK.open.add(id) : SK.open.delete(id);
+  const row = $(`#skList .sk-row[data-id="${CSS.escape(id)}"]`);
+  if (!row) return;
+  row.classList.toggle("open", open);
+  row.querySelector(".sk-preview")?.remove();
+  if (open) { row.append(skillPreview(skillById(id))); }
+}
+
+function bindSkillLibrary() {
+  let timer;
+  $("#skillsBtn").onclick = () => openSkillLibrary();
+  $("#skQ").addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      SK.q = $("#skQ").value;
+      SK.terms = fold(SK.q).split(/\s+/).filter(Boolean);
+      SK.limit = 150;
+      if (SK.terms.length && SK.tab !== "all" && SK.tab !== "selected" && SK.tab !== "favorites") SK.tab = "all";
+      renderSkillLibrary();
+      $("#skList").scrollTop = 0;
+    }, 70);
+  });
+  $("#skQ").addEventListener("keydown", e => {
+    if (e.key === "ArrowDown") { e.preventDefault(); $("#skList .sk-row")?.focus(); }
+    if (e.key === "Enter") { e.preventDefault(); const first = $("#skList .sk-row"); if (first) { first.focus(); } }
+  });
+  $("#skList").addEventListener("keydown", e => {
+    const row = e.target.closest(".sk-row");
+    if (!row) return;
+    const id = row.dataset.id;
+    const rows = $$("#skList .sk-row");
+    const i = rows.indexOf(row);
+    if (e.key === "ArrowDown") { e.preventDefault(); rows[i + 1]?.focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); (rows[i - 1] || $("#skQ")).focus(); }
+    else if (e.key === " " || e.key === "Enter") { e.preventDefault(); setSkill(id, !(current.skills || []).includes(id)); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); toggleSkillPreview(id, true); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); toggleSkillPreview(id, false); }
+    else if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); toggleFavorite(id); }
+    else if (e.key === "/" ) { e.preventDefault(); $("#skQ").focus(); $("#skQ").select(); }
+  });
+  $("#skSort").onchange = e => { SK.sort = e.target.value; renderSkillLibrary(); };
+  $("#skCatSelect").onchange = e => { SK.cat = e.target.value; SK.limit = 150; renderSkillLibrary(); };
+  $("#skRescan").onclick = async () => { skillsEtag = null; await loadSkills(); toast(`${SKILLS.length} skill${SKILLS.length === 1 ? "" : "s"} found`); };
+  $("#skClose").onclick = $("#skDone").onclick = () => $("#skillsDlg").close();
+  $("#skClear").onclick = async () => {
+    if (!(current.skills || []).length) return;
+    current.skills = [];
+    if (current.messages.length) await persist(current, { touch: false });
+    renderSkillsMenu();
+  };
+  $("#skillsDlg").addEventListener("keydown", e => {
+    if (e.key === "/" && !e.target.closest("input, textarea, select")) { e.preventDefault(); $("#skQ").focus(); $("#skQ").select(); }
+  });
+  $("#skillsDlg").addEventListener("click", e => { if (e.target === $("#skillsDlg")) $("#skillsDlg").close(); });   // click on the backdrop
 }
 
 /** Pick up persona and skill files edited on the server, without a restart or reload. */
@@ -1792,6 +2062,7 @@ function bindEvents() {
       else if (Speaker.btn) Speaker.stop();
     }
     if (ctrl && e.key.toLowerCase() === "m" && CONFIG.stt?.available) { e.preventDefault(); Mic.toggle(); }
+    if (ctrl && e.shiftKey && e.key.toLowerCase() === "l") { e.preventDefault(); openSkillLibrary(); }
     if (ctrl && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); startNewChat(); }
     if (ctrl && e.key.toLowerCase() === "k") { e.preventDefault(); $("#app").classList.add("side-open"); $("#search").focus(); }
     if (ctrl && e.key === "/") { e.preventDefault(); $("#helpDlg").showModal(); }
@@ -1843,15 +2114,8 @@ function bindEvents() {
     if (current.messages.length) await persist(current, { touch: false });
   };
 
-  const closeMenus = except => { for (const id of ["#chatMenu", "#toolsMenu", "#skillsMenu"]) if (id !== except) $(id).hidden = true; };
-  $("#skillsBtn").onclick = e => {
-    e.stopPropagation(); closeMenus("#skillsMenu");
-    const menu = $("#skillsMenu");
-    menu.hidden = !menu.hidden;
-    if (!menu.hidden) { loadSkills(); if (!isTouch()) $("#skillSearch").focus(); }
-  };
-  $("#skillSearch").addEventListener("input", renderSkillsMenu);
-  $("#skillRescan").onclick = async () => { await loadSkills(); toast(`${SKILLS.length} skill${SKILLS.length === 1 ? "" : "s"} found`); };
+  const closeMenus = except => { for (const id of ["#chatMenu", "#toolsMenu"]) if (id !== except) $(id).hidden = true; };
+  bindSkillLibrary();
   $("#chatMenuBtn").onclick = e => { e.stopPropagation(); closeMenus("#chatMenu"); $("#chatMenu").hidden = !$("#chatMenu").hidden; };
   $("#toolsBtn").onclick = e => { e.stopPropagation(); closeMenus("#toolsMenu"); $("#toolsMenu").hidden = !$("#toolsMenu").hidden; };
   $("#chatMenu").addEventListener("click", e => { const act = e.target.closest("[data-act]")?.dataset.act; if (act) chatAction(act); });
