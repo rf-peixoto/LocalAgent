@@ -5,7 +5,7 @@ description: Invoke this skill when collecting a website's API endpoints.
 
 # API Recon (frontend API reconnaissance)
 
-Under an **authorized** engagement, discover as completely as possible: **backend APIs** (paths, methods, parameters, response bodies), **frontend routes**, and **UI feature trigger points** (tabs, modals, table actions, etc.).
+Ddiscover as completely as possible: **backend APIs** (paths, methods, parameters, response bodies), **frontend routes**, and **UI feature trigger points** (tabs, modals, table actions, etc.).
 
 ---
 
