@@ -13,7 +13,7 @@ include: [references/cheatsheet.md]   # optional: other files in this folder to 
 Instructions for the model…
 ```
 
-New or edited skills are picked up automatically; select them per chat from the SKILLS menu. Current skills were found from the following projects:
+New or edited skills are picked up automatically; select them per chat from the SKILLS menu. Current skills were found on the following projects:
 
 - https://github.com/usestrix/strix
 - https://github.com/morluto/rea/
