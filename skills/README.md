@@ -18,3 +18,4 @@ New or edited skills are picked up automatically; select them per chat from the 
 - https://github.com/usestrix/strix
 - https://github.com/morluto/rea/
 - https://github.com/wshobson/agents/
+- https://github.com/BaaRai/ARTEX/
