@@ -3,3 +3,4 @@ requests
 pypdf>=4.0
 cheroot>=10.0
 cryptography>=42
+pyyaml>=6.0   # optional: library.py has a built-in fallback

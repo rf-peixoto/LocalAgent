@@ -25,6 +25,8 @@ from flask import Flask, Response, jsonify, render_template, request, send_file,
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # find auth/voice/... however app.py is launched
 import auth  # noqa: E402
+from library import PersonaStore, SkillStore, migrate_personas  # noqa: E402
+from mcp_probe import probe as mcp_probe  # noqa: E402
 from textfix import decode_text_file, fix_mojibake  # noqa: E402
 from voice import KokoroTTS, WhisperSTT  # noqa: E402
 
@@ -37,6 +39,8 @@ TOOL_OUTPUT_LIMIT = 20000
 app = Flask(__name__)
 CFG = {}
 CONFIG_PATH = ROOT / "config.json"
+PERSONAS = PersonaStore(ROOT / "personas")
+SKILLS = SkillStore(ROOT / "skills")
 TTS = KokoroTTS({"enabled": False})
 STT = WhisperSTT({"enabled": False})
 _config_lock = threading.Lock()
@@ -48,22 +52,6 @@ def _num(value, lo=None, hi=None, integer=False):
     if isinstance(value, bool) or not isinstance(value, int if integer else (int, float)):
         return False
     return (lo is None or value >= lo) and (hi is None or value <= hi)
-
-
-def _check_persona(p, label):
-    t = p.get("temperature")
-    if t is not None and not _num(t, 0, 1):
-        raise ValueError(f"{label}: temperature must be null or 0-1")
-    r = p.get("reasoning")
-    if r is not None and r not in REASONING_LEVELS:
-        raise ValueError(f"{label}: reasoning must be null or one of {', '.join(REASONING_LEVELS)}")
-    m = p.get("model")
-    if m is not None and (not isinstance(m, str) or not m.strip()):
-        raise ValueError(f"{label}: model must be null or a model key")
-    tools = p.get("tools")
-    if tools is not None and (not isinstance(tools, list) or not all(isinstance(x, str) for x in tools)):
-        raise ValueError(f"{label}: tools must be a list of integration names")
-    return {"temperature": t, "reasoning": r, "model": m.strip() if m else None, "tools": tools or []}
 
 
 def _check_integration(item, i):
@@ -94,7 +82,7 @@ def _check_integration(item, i):
 def load_config(path):
     with path.open(encoding="utf-8") as f:
         cfg = json.load(f)
-    for key in ("url", "model", "system_prompt"):
+    for key in ("url", "model"):
         if not isinstance(cfg.get(key), str) or not cfg[key].strip():
             raise ValueError(f"{key} must be a nonempty string")
     if not cfg["url"].startswith(("http://", "https://")):
@@ -122,27 +110,15 @@ def load_config(path):
     if not isinstance(integrations, list):
         raise ValueError("integrations must be a list")
     cfg["integrations"] = [_check_integration(x, i) for i, x in enumerate(integrations)]
-    names = {x["name"] for x in cfg["integrations"]}
+    names = [x["name"] for x in cfg["integrations"]]
+    if len(set(n.lower() for n in names)) != len(names):
+        raise ValueError("integration names must be unique")
 
-    personas = cfg.get("personas", [])
-    if not isinstance(personas, list):
-        raise ValueError("personas must be a list")
-    default = {"name": "Default", "system_prompt": cfg["system_prompt"],
-               **_check_persona({"temperature": temp, "reasoning": cfg.get("reasoning"),
-                                 "model": None, "tools": cfg.get("default_tools")}, "default")}
-    clean = [default]
-    for p in personas:
-        if not isinstance(p, dict) or not isinstance(p.get("name"), str) or not p["name"].strip() \
-                or not isinstance(p.get("system_prompt"), str) or not p["system_prompt"].strip():
-            raise ValueError("each persona needs a nonempty 'name' and 'system_prompt'")
-        extra = _check_persona(p, f"persona {p['name']!r}")
-        unknown = [t for t in extra["tools"] if t not in names]
-        if unknown:
-            raise ValueError(f"persona {p['name']!r} uses unknown integrations: {', '.join(unknown)}")
-        clean = [c for c in clean if c["name"] != p["name"].strip()]
-        clean.append({"name": p["name"].strip(), "system_prompt": p["system_prompt"], **extra})
-    cfg["personas"] = clean
-
+    for key, default in (("personas_dir", "personas"), ("skills_dir", "skills")):
+        value = cfg.get(key, default)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{key} must be a folder path")
+        cfg[key] = value
     cfg.setdefault("host", "0.0.0.0")
     cfg.setdefault("markdown", True)
     cfg.setdefault("show_stats", False)
@@ -225,6 +201,14 @@ def probe(url, token):
     return True, f"Connected · {count} model{'s' if count != 1 else ''} available."
 
 
+def integration_names():
+    return [x["name"] for x in CFG["integrations"]]
+
+
+def personas():
+    return PERSONAS.get(integration_names())
+
+
 def repair(text):
     return fix_mojibake(text) if CFG.get("fix_encoding", True) else text
 
@@ -285,11 +269,25 @@ def extract_pdf_text(name, raw):
     return repair("\n\n".join(pages))
 
 
-def compose_input(message, attachments):
+def skill_block(inject, remove):
+    """Text that loads (or unloads) skills into the LM Studio conversation. Sent once per
+    skill per conversation; LM Studio keeps it in context for the following messages."""
+    lines = []
+    if inject:
+        lines.append("Skills activated for this conversation. Apply each one's instructions whenever relevant, "
+                     "until told it was deactivated.")
+        for s in inject:
+            lines.append(f"<skill name={json.dumps(s['name'])}>\n{s['content']}\n</skill>")
+    for name in remove:
+        lines.append(f"Skill {json.dumps(name)} was deactivated: stop applying its instructions.")
+    return "\n\n".join(lines)
+
+
+def compose_input(message, attachments, preface=""):
     """Native chat accepts string input or typed text/image input blocks."""
-    if not attachments:
+    if not attachments and not preface:
         return message
-    chunks = []
+    chunks = [{"type": "text", "content": preface}] if preface else []
     for item in attachments:
         if item.get("kind") == "image":
             chunks.append({"type": "image", "data_url": item["content"]})
@@ -386,7 +384,7 @@ def ndjson(obj):
     return json.dumps(obj, ensure_ascii=True) + "\n"
 
 
-def relay_chat(payload, used_previous_id):
+def relay_chat(payload, used_previous_id, skills_injected=None):
     """Yield NDJSON events for the browser.
 
     No automatic retry: repeating a request after an interrupted stream may
@@ -493,6 +491,7 @@ def relay_chat(payload, used_previous_id):
         "answer": answer,
         "reasoning": repair(extract_reasoning(final)),
         "tools": extract_tools(final),
+        "skills_injected": skills_injected or {},
         "response_id": new_id if isinstance(new_id, str) and new_id.startswith("resp_") else None,
         "stats": {**stats, "elapsed_seconds": round(time.monotonic() - started, 2)},
         "model_instance_id": final.get("model_instance_id"),
@@ -532,14 +531,15 @@ def public_config():
         "server": parts.netloc,
         "url": CFG["url"],
         "model": CFG["model"],
-        "system_prompt": CFG["system_prompt"],
+        "system_prompt": personas()[0]["system_prompt"],
         "temperature": CFG.get("temperature"),
         "markdown": bool(CFG["markdown"]),
         "show_stats": bool(CFG["show_stats"]),
         "show_reasoning": bool(CFG["show_reasoning"]),
         "fix_encoding": bool(CFG["fix_encoding"]),
         "max_output_tokens": CFG.get("max_output_tokens"),
-        "personas": CFG["personas"],
+        "personas": personas(),
+        "persona_errors": PERSONAS.errors,
         "integrations": [{"name": x["name"], "default": x["default"], "description": x["description"],
                           "kind": x["spec"]["type"]} for x in CFG["integrations"]],
         "token_set": bool(CFG["token"]),
@@ -593,6 +593,125 @@ def list_models():
     return jsonify({"models": models})
 
 
+# --------------------------------------------------------------------------- MCP servers (integrations)
+
+def integration_public(x):
+    """For the Settings editor. Header *values* are secrets: only their names leave the server."""
+    spec = x["spec"]
+    out = {"name": x["name"], "description": x["description"], "default": x["default"],
+           "kind": "plugin" if spec["type"] == "plugin" else "url", "allowed_tools": spec.get("allowed_tools", [])}
+    if spec["type"] == "plugin":
+        out["id"] = spec["id"]
+    else:
+        out.update(server_url=spec["server_url"], server_label=spec["server_label"],
+                   header_names=sorted((spec.get("headers") or {}).keys()))
+    return out
+
+
+def integration_raw(x):
+    """Back to the config.json form."""
+    spec = x["spec"]
+    raw = {"name": x["name"]}
+    if x["description"]:
+        raw["description"] = x["description"]
+    if spec["type"] == "plugin":
+        raw["id"] = spec["id"]
+    else:
+        raw.update(server_url=spec["server_url"], server_label=spec["server_label"])
+        if spec.get("headers"):
+            raw["headers"] = spec["headers"]
+    if spec.get("allowed_tools"):
+        raw["allowed_tools"] = spec["allowed_tools"]
+    if x["default"]:
+        raw["default"] = True
+    return raw
+
+
+def _merge_headers(item, previous):
+    """Header values sent as empty/null mean "keep the saved value" (the browser never sees them)."""
+    old = ((previous or {}).get("spec") or {}).get("headers") or {}
+    headers = {}
+    for k, v in (item.get("headers") or {}).items():
+        k = str(k).strip()
+        if not k:
+            continue
+        if isinstance(v, str) and v != "":
+            headers[k] = v
+        elif k in old:
+            headers[k] = old[k]
+    return headers
+
+
+@app.get("/api/integrations")
+def get_integrations():
+    return jsonify({"items": [integration_public(x) for x in CFG["integrations"]]})
+
+
+@app.post("/api/integrations")
+def save_integrations():
+    body = request.get_json(silent=True) or {}
+    items = body.get("items")
+    if not isinstance(items, list) or len(items) > 50:
+        return jsonify({"error": "Expected a list of at most 50 servers."}), 400
+    by_name = {x["name"]: x for x in CFG["integrations"]}
+    raw = []
+    try:
+        for i, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise ValueError(f"item {i + 1} is not an object")
+            r = {"name": str(item.get("name") or "").strip(), "description": str(item.get("description") or "").strip(),
+                 "default": bool(item.get("default"))}
+            allowed = [str(t).strip() for t in item.get("allowed_tools") or [] if str(t).strip()]
+            if allowed:
+                r["allowed_tools"] = allowed
+            if item.get("kind") == "plugin":
+                r["id"] = str(item.get("id") or "").strip()
+            else:
+                r["server_url"] = str(item.get("server_url") or "").strip()
+                r["server_label"] = str(item.get("server_label") or "").strip() or r["name"]
+                headers = _merge_headers(item, by_name.get(item.get("prev_name") or r["name"]))
+                if headers:
+                    r["headers"] = headers
+            raw.append(r)
+        checked = []
+        for i, x in enumerate(raw):
+            try:
+                checked.append(_check_integration(x, i))
+            except ValueError as exc:
+                label = f"“{x['name']}”" if x.get("name") else f"Server {i + 1}"
+                raise ValueError(f"{label}: " + re.sub(r"^integrations\[\d+\]\s*", "", str(exc))) from exc
+        names = [x["name"].lower() for x in checked]
+        if len(set(names)) != len(names):
+            raise ValueError("two servers have the same name")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        save_config(integrations=[integration_raw(x) for x in checked])
+    except OSError as exc:
+        return jsonify({"error": f"Could not write {CONFIG_PATH.name}: {exc}"}), 500
+    CFG["integrations"] = checked
+    PERSONAS._snap = None   # re-check personas' "tools" against the new names
+    return jsonify({"ok": True, "items": [integration_public(x) for x in checked],
+                    "integrations": [{"name": x["name"], "default": x["default"], "description": x["description"],
+                                      "kind": x["spec"]["type"]} for x in checked]})
+
+
+@app.post("/api/integrations/test")
+def test_integration():
+    item = request.get_json(silent=True) or {}
+    url = str(item.get("server_url") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return jsonify({"ok": False, "message": "Only URL servers can be tested here; mcp.json servers are started by LM Studio."})
+    previous = next((x for x in CFG["integrations"] if x["name"] == (item.get("prev_name") or item.get("name"))), None)
+    return jsonify(mcp_probe(url, _merge_headers(item, previous)))
+
+
+@app.get("/api/skills")
+def list_skills():
+    skills, errors = SKILLS.public_list()
+    return jsonify({"skills": skills, "errors": errors, "folder": CFG["skills_dir"]})
+
+
 @app.post("/api/upload")
 def upload():
     files = request.files.getlist("files")
@@ -618,7 +737,16 @@ def chat():
         return jsonify({"error": "Empty message."}), 400
     model = body.get("model") if isinstance(body.get("model"), str) and body["model"].strip() else CFG["model"]
     store = body.get("store") is not False
-    payload = {"model": model, "input": compose_input(message.strip(), attachments), "store": store, "stream": True}
+    library = SKILLS.get()
+    want = body.get("skills_inject") if isinstance(body.get("skills_inject"), list) else []
+    missing = [x for x in want if x not in library]
+    if missing:
+        return jsonify({"error": f"Skill not found (deleted or renamed?): {', '.join(map(str, missing))}"}), 400
+    inject = [library[x] for x in dict.fromkeys(want)]
+    removed = body.get("skills_remove") if isinstance(body.get("skills_remove"), list) else []
+    removed = [library[x]["name"] if x in library else str(x).rsplit("/", 1)[-1] for x in removed if isinstance(x, str)][:50]
+    preface = skill_block(inject, removed)
+    payload = {"model": model, "input": compose_input(message.strip(), attachments, preface), "store": store, "stream": True}
     previous_id = body.get("previous_response_id")
     if isinstance(previous_id, str) and previous_id.startswith("resp_"):
         payload["previous_response_id"] = previous_id
@@ -626,7 +754,7 @@ def chat():
         previous_id = None
         system_prompt = body.get("system_prompt")
         payload["system_prompt"] = system_prompt if isinstance(system_prompt, str) and system_prompt.strip() \
-            else CFG["system_prompt"]
+            else personas()[0]["system_prompt"]
     temperature = body.get("temperature", CFG.get("temperature"))
     if _num(temperature, 0, 1):
         payload["temperature"] = temperature
@@ -639,7 +767,7 @@ def chat():
     specs = [x["spec"] for x in CFG["integrations"] if x["name"] in wanted]
     if specs:
         payload["integrations"] = specs
-    return Response(stream_with_context(relay_chat(payload, previous_id)),
+    return Response(stream_with_context(relay_chat(payload, previous_id, {s["id"]: s["hash"] for s in inject})),
                     mimetype="application/x-ndjson; charset=utf-8",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -788,7 +916,7 @@ def serve(host, port, cert=None, key=None):
 
 
 def main():
-    global CFG, CONFIG_PATH, TTS, STT
+    global CFG, CONFIG_PATH, TTS, STT, PERSONAS, SKILLS
     parser = argparse.ArgumentParser(description="LOCAL//GRID — LM Studio web chat")
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
     parser.add_argument("--host", help="override config host (default 0.0.0.0 = whole network)")
@@ -823,6 +951,21 @@ def main():
                 print(exc, file=sys.stderr)
                 return 1
     CFG["_https_active"] = https
+
+    base = CONFIG_PATH.parent
+    persona_dir = (base / CFG["personas_dir"]).resolve()
+    skills_dir = (base / CFG["skills_dir"]).resolve()
+    moved = migrate_personas(CFG, persona_dir)
+    if moved:
+        print(f"Moved {moved} persona(s) from {CONFIG_PATH.name} into {persona_dir.name}/ (one file each).")
+    if "personas" in CFG or "system_prompt" in CFG:
+        print(f"Note: {CONFIG_PATH.name} still has 'system_prompt'/'personas'; they are ignored now — "
+              f"personas live in {persona_dir.name}/. You can delete those keys.")
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    PERSONAS = PersonaStore(persona_dir)
+    SKILLS = SkillStore(skills_dir)
+    found = personas()
+    print(f"Personas: {len(found)} from {persona_dir}  ·  Skills: {len(SKILLS.get())} from {skills_dir}")
 
     app.config["MAX_CONTENT_LENGTH"] = max(CFG["max_pdf_bytes"], CFG["max_image_bytes"]) * 3 + 8 * 1024 * 1024
     auth.init(app, CFG, save_config, CONFIG_PATH.parent / ".secret_key", https)

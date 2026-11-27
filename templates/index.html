@@ -46,6 +46,17 @@
       </div>
       <div class="top-right">
         <div id="ctxMeter" class="ctx" hidden><span class="ctx-text"></span><span class="ctx-bar"><span class="ctx-fill"></span></span></div>
+        <div class="menu-wrap" id="skillsWrap">
+          <button id="skillsBtn" class="chip-btn" title="Skills from the skills/ folder to use in this chat"><span class="lbl lbl-skills">SKILLS</span> <span id="skillsCount" class="count">0</span></button>
+          <div id="skillsMenu" class="menu skills-menu" hidden>
+            <div class="skills-top">
+              <input id="skillSearch" type="search" placeholder="Filter skills…" autocomplete="off">
+              <button id="skillRescan" type="button" class="icon-btn" title="Re-scan the skills folder">⟳</button>
+            </div>
+            <div id="skillList" class="skill-list"></div>
+            <div id="skillFoot" class="menu-note"></div>
+          </div>
+        </div>
         <div class="menu-wrap" id="toolsWrap" hidden>
           <button id="toolsBtn" class="chip-btn" title="Tools (MCP) the model may use in this chat"><span class="lbl">TOOLS</span> <span id="toolsCount" class="count">0</span></button>
           <div id="toolsMenu" class="menu tools-menu" hidden></div>
@@ -83,6 +94,7 @@
         <h1 class="glitch" data-text="JACK IN">JACK IN</h1>
         <p class="sub">What's the job, chummer?</p>
         <div id="personaPicker" class="personas"></div>
+        <p id="personaDesc" class="persona-desc"></p>
         <p class="hint">Drop files anywhere · paste screenshots · <kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>↑</kbd> edit last · <kbd>Ctrl</kbd>+<kbd>/</kbd> shortcuts</p>
       </div>
     </section>
@@ -172,6 +184,52 @@
         <option value="xl">Extra large</option>
       </select>
     </label>
+
+    <fieldset class="conn">
+      <legend>Tools (MCP servers)</legend>
+      <div id="mcpList" class="mcp-list"></div>
+      <div class="row">
+        <button type="button" id="mcpAdd" class="btn ghost small"><span>＋ Add server</span></button>
+        <span class="spacer"></span>
+      </div>
+      <div id="mcpEditor" class="mcp-editor" hidden>
+        <div class="row">
+          <label class="grow">Name <input id="mcpName" type="text" placeholder="Web search" autocomplete="off"></label>
+          <label class="grow">Type
+            <select id="mcpKind">
+              <option value="url">Server URL (sent with each request)</option>
+              <option value="plugin">Configured in LM Studio's mcp.json</option>
+            </select>
+          </label>
+        </div>
+        <label class="mcp-plugin">Plugin id <span class="muted">(e.g. mcp/playwright — the key from LM Studio's mcp.json)</span>
+          <input id="mcpId" type="text" spellcheck="false" autocomplete="off" placeholder="mcp/playwright">
+        </label>
+        <div class="row mcp-url">
+          <label class="grow">URL <input id="mcpUrl" type="text" spellcheck="false" autocomplete="off" placeholder="https://example.com/mcp"></label>
+          <label class="grow">Label <span class="muted">(how LM Studio names it)</span><input id="mcpLabel" type="text" spellcheck="false" autocomplete="off"></label>
+        </div>
+        <div class="mcp-url">
+          <div class="muted small-label">Headers <span class="muted">(e.g. Authorization — saved values stay on the server; leave blank to keep)</span></div>
+          <div id="mcpHeaders" class="mcp-headers"></div>
+          <button type="button" id="mcpAddHeader" class="btn ghost small"><span>＋ Header</span></button>
+        </div>
+        <label>Description <span class="muted">(optional, shown as a tooltip)</span><input id="mcpDesc" type="text" autocomplete="off"></label>
+        <label>Allowed tools <span class="muted">(comma-separated; empty = all)</span>
+          <input id="mcpAllowed" type="text" spellcheck="false" autocomplete="off">
+        </label>
+        <div id="mcpToolPick" class="mcp-toolpick"></div>
+        <label class="toggle"><input id="mcpDefault" type="checkbox"> On by default in new chats</label>
+        <div id="mcpResult" class="conn-result"></div>
+        <div class="row">
+          <button type="button" id="mcpTest" class="btn ghost small mcp-url"><span>Test &amp; list tools</span></button>
+          <span class="spacer"></span>
+          <button type="button" id="mcpCancel" class="btn ghost small"><span>Cancel</span></button>
+          <button type="button" id="mcpSave" class="btn primary small"><span>Save server</span></button>
+        </div>
+      </div>
+      <small class="muted">Saved in config.json on the server right away. LM Studio must allow MCP: Server settings → “Allow calling servers from mcp.json” and, for URL servers, “Allow per-request MCPs”.</small>
+    </fieldset>
 
     <fieldset class="conn">
       <legend>Voice</legend>

@@ -78,45 +78,65 @@ Voices, speed, test playback and the input language are in ⚙ Settings → Voic
 
 ## Personas
 
-Pick one on the new-chat screen. Each persona can set more than a prompt:
+Each persona is one Markdown file in `personas/`. `default.md` is the Default persona; the rest appear as buttons on the new-chat screen.
 
-```json
-{
-  "name": "Coder",
-  "system_prompt": "...",
-  "temperature": 0.2,
-  "model": "qwen2.5-coder-32b-instruct",
-  "reasoning": "off",
-  "tools": ["Web search"]
-}
+```markdown
+---
+name: Coder
+description: Complete, working code, optimized down to the last bit   # shown under the buttons
+order: 10                # button order (Default always comes first)
+temperature: 0.2         # optional, 0-1
+reasoning: on            # optional: off | low | medium | high | on
+model:                   # optional: a model key exactly as LM Studio shows it
+tools: []                # optional: MCP server names (see Tools)
+skills: []               # optional: skill ids switched on by default (see Skills)
+---
+
+The system prompt goes here, as plain text. No quotes or escaping needed.
 ```
 
-- `model` is a model key exactly as LM Studio shows it; the model picker shows the keys.
-- `reasoning` is one of `off`, `low`, `medium`, `high` or `on`. It's applied only when the model supports that level.
-- `tools` lists names from `integrations`.
+- **Shipped personas:** Default, Coder, Threat Intel, Red Team, Blue Team / DFIR, Reverse Engineer, Data Analyst, Report Writer, and Lorekeeper (philosophy, literature, manga, mythology, film and series: discussion and writing review).
+- **Adding, editing or deleting:** just change the files. The server notices on its own, and an open page picks the change up within a minute or as soon as you switch back to its tab. An empty chat follows edits to its persona; chats that already started keep the prompt they began with.
+- **Mistakes in a file** (a bad header value, say) are reported on screen and in the server console instead of stopping the server.
+- **Coming from an older version:** if `config.json` still has `system_prompt`/`personas` and `personas/` has no files, they're exported to one file each on the first start. If `personas/` already has files, those keys are ignored and you can delete them.
+- ⚙ Settings → "Save as persona…" still saves personas in the browser only (including the chat's model, reasoning, tools and skills).
 
-All three are optional. ⚙ Settings → "Save as persona…" also stores the current chat's model, reasoning and tools, in this browser only.
+## Skills
+
+A skill is a folder with a `SKILL.md` inside `skills/`. Folders can be nested to group skills; the folder path is the skill's id (for example `security/yara-rules`).
+
+```markdown
+---
+name: YARA rules
+description: Write and review YARA rules for malware detection.
+include: [references/cheatsheet.md]    # optional: other files in the folder to send along
+---
+
+Instructions for the model…
+```
+
+- **New folders appear by themselves.** The menu re-scans when you open it, and ⟳ forces a scan.
+- **Picking skills.** Use the **SKILLS** menu in the header (filterable) to choose skills per chat. A persona's `skills:` list switches them on by default.
+- **Sent once per chat.** A skill is sent with the first message after you select it and stays in the model's context from then on. It's sent again only if its file changes, or if the conversation restarts (editing the first message, or LM Studio forgetting the chat). Switching a skill off sends a one-line note telling the model to stop applying it.
+- **What you see.** The menu shows each skill's approximate size in tokens and whether it's already in context. Your message shows `＋ name` when a skill was loaded with it.
+- **Other files.** Files in the folder that aren't listed in `include` are not sent; a local model can't open files by itself.
+- **Problems.** Broken skills (a bad header, an include that's missing) are listed in the menu with the reason.
 
 ## Reasoning control
 
 For models that report reasoning options (such as Qwen3), a 🧠 picker appears next to the model. **Auto** uses the model's own default. **Off** skips the thinking phase for quick answers, and higher levels think longer. The choice is saved per chat.
 
-## Tools (MCP)
+## Tools (MCP servers)
 
-LM Studio can let the model call tools from MCP servers. Declare the ones you want in `config.json`:
+LM Studio can let the model call tools from MCP servers. Manage them in ⚙ Settings → **Tools (MCP servers)**:
 
-```json
-"integrations": [
-  { "name": "Browser", "id": "mcp/playwright", "description": "From LM Studio's mcp.json" },
-  { "name": "Hugging Face", "server_url": "https://huggingface.co/mcp", "server_label": "huggingface",
-    "allowed_tools": ["model_search"], "headers": { "Authorization": "Bearer ..." }, "default": false }
-]
-```
+- **Server URL.** LM Studio connects to it for each request. **Test & list tools** runs the MCP handshake from here and lists the server's tools; tick some to restrict the model to them. Headers such as `Authorization` are saved on the server. After saving, the browser only sees their names; leave a value blank when editing to keep it.
+- **Configured in LM Studio's mcp.json.** Give the plugin id (for example `mcp/playwright`). These can't be tested from here, because LM Studio starts them itself.
+- **On by default** switches a server on for new chats.
 
-- **`id`** refers to a server already configured in LM Studio's `mcp.json`. LM Studio needs **Server settings → "Allow calling servers from mcp.json"**.
-- **`server_url`** defines the server per request. LM Studio needs **"Allow per-request MCPs"**. `headers` stay on the server and are never sent to the browser.
-- **Choosing tools.** Pick a chat's tools from the **TOOLS** menu in the header. `"default": true` turns a tool on for new chats.
-- **In the chat.** Each tool call appears in the reply with its arguments and output.
+Changes are written to `config.json` (`integrations`) immediately. In each chat, pick servers from the **TOOLS** menu in the header. Every call appears in the reply with its arguments and output.
+
+LM Studio must allow it: **Server settings → "Allow calling servers from mcp.json"**, and **"Allow per-request MCPs"** for URL servers. The built-in test supports MCP's current transport (Streamable HTTP); servers that only speak the older SSE transport can't be tested here.
 
 ## Long chats: Summarize & continue
 
@@ -154,9 +174,8 @@ LM Studio streams replies without declaring a charset. The app always decodes th
 |---|---|
 | `url`, `token` | LM Studio endpoint and API token. Easier to set in ⚙ Settings. |
 | `model` | Default model. |
-| `system_prompt` | Prompt of the built-in "Default" persona. |
-| `personas` | Presets; see above. |
-| `integrations` | MCP tools; see above. |
+| `personas_dir`, `skills_dir` | Folders for personas and skills, relative to `config.json` (default `personas`, `skills`). |
+| `integrations` | MCP servers; easier to manage in ⚙ Settings. |
 | `temperature`, `max_output_tokens` | `null` means the model's default and no limit. |
 | `connect_timeout`, `response_timeout` | Seconds; `null` disables the idle timeout. |
 | `max_file_bytes`, `max_image_bytes`, `max_pdf_bytes`, `max_audio_bytes` | Upload limits. |
@@ -179,6 +198,9 @@ LM Studio keeps each conversation's context on its side, and a saved chat contin
 | `voice.py` | Kokoro TTS and faster-whisper STT (optional) |
 | `certs.py` | Self-signed certificate for `--https` |
 | `textfix.py` | UTF-8 repair and text-file decoding |
+| `library.py` | Loads personas and skills from their folders, re-reading them when they change |
+| `mcp_probe.py` | Tests URL MCP servers from Settings (handshake + tool list) |
+| `personas/`, `skills/` | One file per persona; one folder per skill |
 | `static/`, `templates/` | The web interface; `static/vendor/` holds the bundled libraries and fonts, with their licenses |
 | `config.example.json` | Template for `config.json` (copied on first run) |
 | `config.json`, `.secret_key`, `certs/` | Created at runtime. They hold secrets and are git-ignored. |

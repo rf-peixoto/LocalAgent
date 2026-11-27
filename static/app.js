@@ -22,6 +22,8 @@ const el = (tag, attrs = {}, ...kids) => {
 let CONFIG = null;
 let PREFS = null;            // user preferences (localStorage), seeded from config.json
 let MODELS = [];             // from LM Studio
+let SKILLS = [];             // from the server's skills/ folder
+let skillErrors = [];
 let conversations = [];      // sorted by updated desc
 let current = null;          // active conversation object
 let pending = [];            // queued attachments for the next message
@@ -225,6 +227,7 @@ function activePersona() {
   return list.find(p => p.name === PREFS.persona) || list.find(p => p.name === "Default") || list[0];
 }
 
+function knownSkills(list) { const ids = new Set(SKILLS.map(s => s.id)); return (list || []).filter(id => ids.has(id)); }
 function defaultTools() { return (CONFIG.integrations || []).filter(x => x.default).map(x => x.name); }
 function knownTools(list) { const names = new Set((CONFIG.integrations || []).map(x => x.name)); return (list || []).filter(n => names.has(n)); }
 
@@ -234,7 +237,7 @@ function newConversation() {
     model: p.model || PREFS.model || CONFIG.model, persona: p.name, system_prompt: p.system_prompt,
     temperature: p.temperature ?? null, max_output_tokens: PREFS.max_output_tokens,
     reasoning: p.reasoning ?? null, tools: p.tools?.length ? knownTools(p.tools) : defaultTools(),
-    previous_response_id: null, messages: [] };
+    skills: knownSkills(p.skills), previous_response_id: null, messages: [] };
 }
 
 async function persist(conv, { touch = true } = {}) {
@@ -337,6 +340,10 @@ function renderUserTurn(msg, index) {
   const wrap = el("div", { class: "user-wrap" });
   wrap.append(el("div", { class: "role user-role" }, el("span", { text: "> you" }), el("span", { class: "ts", text: fmtTime(msg.ts) })));
   if (msg.attachments?.length) wrap.append(el("div", { class: "chips" }, msg.attachments.map(a => attachmentChip(a))));
+  const sk = [...(msg.skills_added || []).map(id => ["＋", id]), ...(msg.skills_removed || []).map(id => ["－", id])];
+  if (sk.length) wrap.append(el("div", { class: "chips" }, sk.map(([sign, id]) => el("span", { class: "skill-tag" + (sign === "－" ? " off" : ""),
+    title: sign === "＋" ? "Skill loaded into this conversation with this message" : "Skill switched off with this message",
+    text: `${sign} ${SKILLS.find(s => s.id === id)?.name || id}` }))));
   if (msg.content) wrap.append(el("div", { class: "msg user", text: msg.content }));
   const bar = el("div", { class: "msg-actions" });
   const copyBtn = actionBtn("Copy", () => copyWithFeedback(msg.content, copyBtn, "Copy"));
@@ -592,15 +599,18 @@ function renderPersonaPicker() {
   const box = $("#personaPicker");
   box.innerHTML = "";
   const list = allPersonas();
+  $("#personaDesc").textContent = "";
   if (list.length < 2) return;
   for (const p of list) {
-    const extras = [p.model ? `model: ${p.model}` : "", p.reasoning ? `reasoning: ${p.reasoning}` : "",
-      p.tools?.length ? `tools: ${p.tools.join(", ")}` : ""].filter(Boolean).join(" · ");
+    const extras = [p.description || "", p.model ? `model: ${p.model}` : "", p.reasoning ? `reasoning: ${p.reasoning}` : "",
+      p.tools?.length ? `tools: ${p.tools.join(", ")}` : "", p.skills?.length ? `skills: ${p.skills.join(", ")}` : ""].filter(Boolean).join(" · ");
     const b = el("button", { type: "button", class: "persona" + (p.name === current.persona ? " on" : ""),
       title: (extras ? extras + "\n\n" : "") + p.system_prompt.slice(0, 300), text: p.name });
     b.onclick = () => { usePersona(p); renderPersonaPicker(); $("#input").focus(); };
     box.append(b);
   }
+  const active = list.find(p => p.name === current.persona);
+  $("#personaDesc").textContent = active?.description || "";
 }
 
 function usePersona(p) {
@@ -608,7 +618,7 @@ function usePersona(p) {
   savePrefs();
   if (current.messages.length) { startNewChat(); toast(`New chat · ${p.name}`); return; }
   Object.assign(current, { persona: p.name, system_prompt: p.system_prompt, temperature: p.temperature ?? null,
-    reasoning: p.reasoning ?? null, tools: p.tools?.length ? knownTools(p.tools) : defaultTools() });
+    reasoning: p.reasoning ?? null, tools: p.tools?.length ? knownTools(p.tools) : defaultTools(), skills: knownSkills(p.skills) });
   if (p.model) current.model = p.model;
   renderConversation();
 }
@@ -738,6 +748,7 @@ function syncModelSelect() {
   sel.value = want;
   syncReasoningSelect();
   renderToolsMenu();
+  renderSkillsMenu();
 }
 
 function modelInfo(key) { return MODELS.find(m => m.key === key); }
@@ -754,6 +765,68 @@ function syncReasoningSelect() {
   sel.append(el("option", { value: "", text: `🧠 auto${info.reasoning_default ? ` (${info.reasoning_default})` : ""}` }));
   for (const o of opts) sel.append(el("option", { value: o, text: `🧠 ${o}` }));
   sel.value = opts.includes(current?.reasoning) ? current.reasoning : "";
+}
+
+/* ======================================================================= skills */
+async function loadSkills() {
+  try {
+    const r = await fetch("/api/skills");
+    if (!r.ok) return;
+    const data = await r.json();
+    SKILLS = data.skills || [];
+    skillErrors = data.errors || [];
+  } catch { /* offline: keep the last list */ }
+  renderSkillsMenu();
+}
+
+/** Skills already in the LM Studio context of the current chat: id -> hash. */
+function skillsInContext() {
+  if (!current?.previous_response_id) return {};
+  return current.messages.filter(m => m.role === "assistant").at(-1)?.skills_ctx || {};
+}
+
+function renderSkillsMenu() {
+  if (!current) return;
+  const on = new Set(current.skills || []);
+  const ctx = skillsInContext();
+  const q = $("#skillSearch").value.trim().toLowerCase();
+  const list = $("#skillList");
+  list.replaceChildren();
+  const shown = SKILLS.filter(s => !q || `${s.name} ${s.id} ${s.description}`.toLowerCase().includes(q));
+  if (!SKILLS.length) list.append(el("div", { class: "menu-note", text: "No skills yet. Add folders with a SKILL.md to the server's skills/ folder — they appear here automatically." }));
+  else if (!shown.length) list.append(el("div", { class: "menu-note", text: "No skill matches the filter." }));
+  let lastCat = null;
+  for (const s of shown) {
+    if (s.category !== lastCat) { list.append(el("div", { class: "menu-head", text: s.category || "skills" })); lastCat = s.category; }
+    const cb = el("input", { type: "checkbox" });
+    cb.checked = on.has(s.id);
+    cb.onchange = async () => {
+      const set = new Set(current.skills || []);
+      cb.checked ? set.add(s.id) : set.delete(s.id);
+      current.skills = SKILLS.map(x => x.id).filter(id => set.has(id));
+      if (current.messages.length) await persist(current, { touch: false });
+      renderSkillsMenu();
+    };
+    const state = ctx[s.id] ? (ctx[s.id] === s.hash ? "in context" : "updated — will re-send") : on.has(s.id) ? "sent with next message" : "";
+    const files = s.files?.length ? `\nOther files in the folder (not sent unless listed in 'include'): ${s.files.join(", ")}` : "";
+    list.append(el("label", { class: "skill-opt", title: `${s.id}${s.includes?.length ? " · includes " + s.includes.join(", ") : ""}${files}` }, cb,
+      el("span", { class: "skill-main" }, el("span", { class: "skill-name", text: s.name }),
+        s.description ? el("span", { class: "skill-desc", text: s.description }) : null),
+      el("span", { class: "skill-meta" }, el("span", { text: `~${fmtK(s.tokens)} tok` }), state ? el("span", { class: "skill-state", text: state }) : null)));
+  }
+  for (const e of skillErrors) list.append(el("div", { class: "menu-note warn", text: `⚠ ${e.id}: ${e.error}` }));
+  const active = SKILLS.filter(s => on.has(s.id));
+  const tokens = active.reduce((n, s) => n + s.tokens, 0);
+  $("#skillFoot").textContent = active.length
+    ? `${active.length} selected · ~${fmtK(tokens)} tokens, sent once per chat (again only if a file changes).`
+    : "Selected skills are sent once per chat and stay in the model's context.";
+  $("#skillsCount").textContent = on.size;
+  $("#skillsBtn").classList.toggle("on", on.size > 0);
+}
+
+/** Pick up persona and skill files edited on the server, without a restart or reload. */
+async function refreshLibrary() {
+  await Promise.all([refreshServerStatus(), loadSkills()]);
 }
 
 /** Tools (MCP integrations from config.json) the model may use in this chat. */
@@ -1051,7 +1124,18 @@ async function send(opts = {}) {
     if (!prevId) { prevId = null; rebuild = true; }
   }
 
-  const userMsg = { role: "user", content: text, attachments, ts: Date.now(), prev_id: rebuild ? null : prevId };
+  // Skills: each one is sent once per LM Studio conversation (LM Studio keeps it in context), and
+  // again only if its file changed or the conversation restarts. Tracked per branch (skills_ctx).
+  const lib = new Map(SKILLS.map(sk => [sk.id, sk]));
+  const missingSkills = (conv.skills || []).filter(id => !lib.has(id));
+  if (missingSkills.length) { conv.skills = conv.skills.filter(id => lib.has(id)); toast(`Skill no longer in the skills folder: ${missingSkills.join(", ")}`, true); }
+  const activeSkills = conv.skills || [];
+  const baseCtx = !rebuild && prevId ? { ...(prior.filter(m => m.role === "assistant").at(-1)?.skills_ctx || {}) } : {};
+  const skillsInject = activeSkills.filter(id => baseCtx[id] !== lib.get(id).hash);
+  const skillsRemove = Object.keys(baseCtx).filter(id => !activeSkills.includes(id));
+
+  const userMsg = { role: "user", content: text, attachments, ts: Date.now(), prev_id: rebuild ? null : prevId,
+    skills_added: skillsInject.length ? skillsInject : undefined, skills_removed: skillsRemove.length ? skillsRemove : undefined };
   const turnIndex = prior.filter(m => m.role === "user").length + 1;
 
   // Optimistic UI (not saved until the reply completes).
@@ -1076,6 +1160,8 @@ async function send(opts = {}) {
     max_output_tokens: conv.max_output_tokens,
     reasoning: reasoningFor(conv),
     tools: conv.tools || [],
+    skills_inject: skillsInject,
+    skills_remove: skillsRemove,
   };
 
   busy = { controller: new AbortController() };
@@ -1089,6 +1175,8 @@ async function send(opts = {}) {
   if (end) {
     const asst = { role: "assistant", content: fix(end.answer), reasoning: fix(end.reasoning || reply.reasoning), stats: end.stats,
       model: conv.model, ts: Date.now(), response_id: end.response_id, tools: end.tools?.length ? end.tools : undefined };
+    for (const id of skillsRemove) delete baseCtx[id];
+    asst.skills_ctx = { ...baseCtx, ...(end.skills_injected || {}) };
     conv.messages = [...prior, userMsg, asst];
     conv.previous_response_id = end.response_id || null;
     if (!end.response_id) toast("No response_id returned; the next message will resend the saved history.", true);
@@ -1181,6 +1269,7 @@ async function summarizeAndContinue({ rebuild = false } = {}) {
   const summary = fix(end.answer);
   const next = { ...newConversation(), persona: conv.persona, system_prompt: conv.system_prompt, temperature: conv.temperature,
     max_output_tokens: conv.max_output_tokens, model: conv.model, reasoning: conv.reasoning ?? null, tools: [...(conv.tools || [])],
+    skills: [...(conv.skills || [])],
     title: "↳ " + conv.title.replace(/^↳ /, "").slice(0, 58), continued_from: conv.id };
   conv.continued_in = next.id;
   await persist(conv, { touch: false });
@@ -1349,6 +1438,8 @@ function openSettings() {
   syncPersonaButtons();
   fillVoiceSettings();
   showStorageInfo();
+  $("#mcpEditor").hidden = true;
+  loadMcp();
   $("#pwCurrent").value = ""; $("#pwNew").value = ""; $("#pwResult").textContent = "";
   $("#settingsDlg").showModal();
   refreshServerStatus();
@@ -1361,7 +1452,14 @@ async function refreshServerStatus() {
     if (!r.ok) return;
     const c = await r.json();
     CONFIG.tts = c.tts; CONFIG.stt = c.stt;
-    fillVoiceStatus();
+    const personasChanged = JSON.stringify(c.personas) !== JSON.stringify(CONFIG.personas);
+    CONFIG.personas = c.personas; CONFIG.system_prompt = c.system_prompt; CONFIG.persona_errors = c.persona_errors;
+    if (personasChanged && current && !current.messages.length && !busy) {
+      const p = allPersonas().find(x => x.name === current.persona);   // an empty chat follows edits to its persona file
+      if (p) Object.assign(current, { system_prompt: p.system_prompt, temperature: p.temperature ?? null });
+      renderPersonaPicker();
+    }
+    if ($("#settingsDlg").open) fillVoiceStatus();
     syncMicButton();
   } catch { /* offline */ }
 }
@@ -1421,6 +1519,142 @@ async function stripImages(olderThanDays) {
   showStorageInfo();
   if (!busy) renderConversation();
   toast(removed ? `Removed ${removed} image${removed > 1 ? "s" : ""}.` : "No images to remove.");
+}
+
+/* ======================================================================= MCP servers (Settings) */
+let mcpItems = [];
+let mcpEditing = null;     // index being edited, -1 for a new server
+
+async function loadMcp() {
+  try {
+    const r = await fetch("/api/integrations");
+    if (r.ok) mcpItems = (await r.json()).items || [];
+  } catch { /* keep the last list */ }
+  renderMcpList();
+}
+
+/** Public item -> request form (saved header values are kept by sending them empty). */
+function mcpRequestItem(x) {
+  return { name: x.name, prev_name: x.name, kind: x.kind, id: x.id, server_url: x.server_url, server_label: x.server_label,
+    description: x.description, default: x.default, allowed_tools: x.allowed_tools || [],
+    headers: Object.fromEntries((x.header_names || []).map(h => [h, ""])) };
+}
+
+function renderMcpList() {
+  const box = $("#mcpList");
+  box.replaceChildren();
+  if (!mcpItems.length) { box.append(el("div", { class: "muted", text: "No MCP servers yet." })); return; }
+  mcpItems.forEach((x, i) => {
+    const where = x.kind === "plugin" ? x.id : x.server_url;
+    const facts = [x.kind === "plugin" ? "mcp.json" : "URL", x.allowed_tools?.length ? `${x.allowed_tools.length} tools allowed` : "all tools",
+      x.header_names?.length ? `headers: ${x.header_names.join(", ")}` : "", x.default ? "on by default" : ""].filter(Boolean).join(" · ");
+    box.append(el("div", { class: "mcp-row" },
+      el("div", { class: "mcp-main" }, el("span", { class: "mcp-name", text: x.name }), el("span", { class: "mcp-where", text: where }),
+        el("span", { class: "mcp-facts", text: facts })),
+      el("button", { type: "button", class: "btn ghost small", onclick: () => openMcpEditor(i) }, el("span", { text: "Edit" })),
+      el("button", { type: "button", class: "btn ghost small danger", onclick: () => deleteMcp(i) }, el("span", { text: "✕" }))));
+  });
+}
+
+function mcpHeaderRow(name = "", saved = false) {
+  const row = el("div", { class: "mcp-hrow" },
+    el("input", { type: "text", class: "hk", value: name, placeholder: "Authorization", spellcheck: "false", autocomplete: "off" }),
+    el("input", { type: "password", class: "hv", placeholder: saved ? "•••• saved — leave blank to keep" : "Bearer …", autocomplete: "new-password" }),
+    el("button", { type: "button", class: "icon-btn", title: "Remove header", text: "×", onclick: () => row.remove() }));
+  return row;
+}
+
+function syncMcpKind() {
+  const plugin = $("#mcpKind").value === "plugin";
+  $$(".mcp-url").forEach(n => { n.hidden = plugin; });
+  $$(".mcp-plugin").forEach(n => { n.hidden = !plugin; });
+}
+
+function openMcpEditor(i) {
+  mcpEditing = i;
+  const x = i >= 0 ? mcpItems[i] : { kind: "url", name: "", allowed_tools: [], header_names: [] };
+  $("#mcpName").value = x.name || "";
+  $("#mcpKind").value = x.kind;
+  $("#mcpId").value = x.id || "";
+  $("#mcpUrl").value = x.server_url || "";
+  $("#mcpLabel").value = x.server_label || "";
+  $("#mcpDesc").value = x.description || "";
+  $("#mcpAllowed").value = (x.allowed_tools || []).join(", ");
+  $("#mcpDefault").checked = !!x.default;
+  $("#mcpHeaders").replaceChildren(...(x.header_names || []).map(h => mcpHeaderRow(h, true)));
+  $("#mcpToolPick").replaceChildren();
+  $("#mcpResult").textContent = "";
+  syncMcpKind();
+  $("#mcpEditor").hidden = false;
+  $("#mcpName").focus();
+}
+
+function readMcpEditor() {
+  const prev = mcpEditing >= 0 ? mcpItems[mcpEditing] : null;
+  const headers = {};
+  for (const row of $$("#mcpHeaders .mcp-hrow")) {
+    const k = row.querySelector(".hk").value.trim();
+    if (k) headers[k] = row.querySelector(".hv").value;
+  }
+  return { name: $("#mcpName").value.trim(), prev_name: prev?.name, kind: $("#mcpKind").value, id: $("#mcpId").value.trim(),
+    server_url: $("#mcpUrl").value.trim(), server_label: $("#mcpLabel").value.trim(), description: $("#mcpDesc").value.trim(),
+    default: $("#mcpDefault").checked, headers,
+    allowed_tools: $("#mcpAllowed").value.split(",").map(t => t.trim()).filter(Boolean) };
+}
+
+async function saveMcpItems(items, okMessage) {
+  const out = $("#mcpResult");
+  try {
+    const d = await postJSON("/api/integrations", { items });
+    mcpItems = d.items;
+    CONFIG.integrations = d.integrations;
+    if (current) current.tools = knownTools(current.tools);
+    renderToolsMenu();
+    renderMcpList();
+    toast(okMessage);
+    return true;
+  } catch (e) { out.className = "conn-result bad"; out.textContent = "✕ " + e.message; return false; }
+}
+
+async function saveMcp() {
+  const item = readMcpEditor();
+  const items = mcpItems.map(mcpRequestItem);
+  if (mcpEditing >= 0) items[mcpEditing] = item; else items.push(item);
+  if (await saveMcpItems(items, `Saved “${item.name}”`)) $("#mcpEditor").hidden = true;
+}
+
+async function deleteMcp(i) {
+  const x = mcpItems[i];
+  if (!confirm(`Remove the MCP server “${x.name}”?`)) return;
+  await saveMcpItems(mcpItems.filter((_, j) => j !== i).map(mcpRequestItem), `Removed “${x.name}”`);
+  $("#mcpEditor").hidden = true;
+}
+
+async function testMcp() {
+  const out = $("#mcpResult");
+  out.className = "conn-result";
+  out.textContent = "Testing…";
+  try {
+    const r = await postJSON("/api/integrations/test", readMcpEditor());
+    out.className = "conn-result " + (r.ok ? "ok" : "bad");
+    out.textContent = (r.ok ? "✓ " : "✕ ") + r.message;
+    const pick = $("#mcpToolPick");
+    pick.replaceChildren();
+    if (r.ok && r.tools?.length) {
+      const chosen = new Set($("#mcpAllowed").value.split(",").map(t => t.trim()).filter(Boolean));
+      pick.append(el("div", { class: "muted small-label", text: "Tick to restrict the model to these tools (none ticked = all):" }));
+      for (const t of r.tools) {
+        const cb = el("input", { type: "checkbox" });
+        cb.checked = chosen.has(t.name);
+        cb.onchange = () => {
+          const set = new Set($("#mcpAllowed").value.split(",").map(x => x.trim()).filter(Boolean));
+          cb.checked ? set.add(t.name) : set.delete(t.name);
+          $("#mcpAllowed").value = [...set].join(", ");
+        };
+        pick.append(el("label", { class: "toggle", title: t.description || "" }, cb, el("span", { text: t.name })));
+      }
+    }
+  } catch (e) { out.className = "conn-result bad"; out.textContent = "✕ " + e.message; }
 }
 
 /* ======================================================================= account */
@@ -1490,7 +1724,7 @@ async function saveSettings() {
   } else {
     Object.assign(current, { system_prompt: sys, persona: personaName, temperature: PREFS.temperature, max_output_tokens: PREFS.max_output_tokens });
     if (!current.messages.length && p && personaName === p.name) {
-      Object.assign(current, { reasoning: p.reasoning ?? null, tools: p.tools?.length ? knownTools(p.tools) : defaultTools() });
+      Object.assign(current, { reasoning: p.reasoning ?? null, tools: p.tools?.length ? knownTools(p.tools) : defaultTools(), skills: knownSkills(p.skills) });
       if (p.model) current.model = p.model;
     }
     if (current.messages.length) await persist(current, { touch: false });
@@ -1504,7 +1738,7 @@ function savePersona() {
   if (!name || !name.trim()) return;
   const t = readNumber("#setTemp", { min: 0, max: 1 });
   const p = { name: name.trim().slice(0, 40), system_prompt: $("#setSystem").value.trim() || CONFIG.system_prompt, temperature: t.ok ? t.value : null,
-    model: current.model || null, reasoning: current.reasoning ?? null, tools: [...(current.tools || [])] };
+    model: current.model || null, reasoning: current.reasoning ?? null, tools: [...(current.tools || [])], skills: [...(current.skills || [])] };
   PREFS.user_personas = [...(PREFS.user_personas || []).filter(x => x.name !== p.name), p];
   savePrefs();
   const sel = $("#setPersona");
@@ -1609,7 +1843,15 @@ function bindEvents() {
     if (current.messages.length) await persist(current, { touch: false });
   };
 
-  const closeMenus = except => { for (const id of ["#chatMenu", "#toolsMenu"]) if (id !== except) $(id).hidden = true; };
+  const closeMenus = except => { for (const id of ["#chatMenu", "#toolsMenu", "#skillsMenu"]) if (id !== except) $(id).hidden = true; };
+  $("#skillsBtn").onclick = e => {
+    e.stopPropagation(); closeMenus("#skillsMenu");
+    const menu = $("#skillsMenu");
+    menu.hidden = !menu.hidden;
+    if (!menu.hidden) { loadSkills(); if (!isTouch()) $("#skillSearch").focus(); }
+  };
+  $("#skillSearch").addEventListener("input", renderSkillsMenu);
+  $("#skillRescan").onclick = async () => { await loadSkills(); toast(`${SKILLS.length} skill${SKILLS.length === 1 ? "" : "s"} found`); };
   $("#chatMenuBtn").onclick = e => { e.stopPropagation(); closeMenus("#chatMenu"); $("#chatMenu").hidden = !$("#chatMenu").hidden; };
   $("#toolsBtn").onclick = e => { e.stopPropagation(); closeMenus("#toolsMenu"); $("#toolsMenu").hidden = !$("#toolsMenu").hidden; };
   $("#chatMenu").addEventListener("click", e => { const act = e.target.closest("[data-act]")?.dataset.act; if (act) chatAction(act); });
@@ -1633,6 +1875,12 @@ function bindEvents() {
   $("#setPersona").onchange = () => { const p = allPersonas().find(x => x.name === $("#setPersona").value); if (p) fillSettings(p); syncPersonaButtons(); };
   $("#savePersona").onclick = savePersona;
   $("#testConn").onclick = testConnection;
+  $("#mcpAdd").onclick = () => openMcpEditor(-1);
+  $("#mcpKind").onchange = syncMcpKind;
+  $("#mcpAddHeader").onclick = () => $("#mcpHeaders").append(mcpHeaderRow());
+  $("#mcpCancel").onclick = () => { $("#mcpEditor").hidden = true; };
+  $("#mcpSave").onclick = saveMcp;
+  $("#mcpTest").onclick = testMcp;
   $("#showToken").onclick = () => { const t = $("#setToken"); t.type = t.type === "password" ? "text" : "password"; };
   $("#clearToken").onchange = e => { $("#setToken").disabled = e.target.checked; };
   $("#delPersona").onclick = deletePersona;
@@ -1658,7 +1906,8 @@ function bindEvents() {
     if (current?.messages.length) { current.draft = input.value; DB.put(current).catch(() => {}); }
     if (busy) { e.preventDefault(); e.returnValue = ""; }
   });
-  setInterval(loadModels, 60000);
+  setInterval(() => { loadModels(); refreshLibrary(); }, 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshLibrary(); });
 }
 
 /* ======================================================================= boot */
@@ -1684,6 +1933,7 @@ async function boot() {
     return;
   }
   loadPrefs();
+  await loadSkills();
   applyLook();
   syncMicButton();
   $("#linkInfo").textContent = `LINK ${CONFIG.server}`;
@@ -1703,6 +1953,7 @@ async function boot() {
   renderConversation();
   renderSidebar();
   loadModels();
+  if (CONFIG.persona_errors?.length) toast(`Persona file problem: ${CONFIG.persona_errors.join(" · ")}`, true);
   if (!isTouch()) $("#input").focus();
 }
 
