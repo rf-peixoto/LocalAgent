@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07060d">
+  <title>LOCAL//GRID · LM Studio</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><polygon points='8,1 24,1 31,8 31,24 24,31 8,31 1,24 1,8' fill='%2307060d' stroke='%23ff2bd6' stroke-width='2'/><text x='16' y='21' font-size='13' text-anchor='middle' fill='%2300f0ff' font-family='monospace' font-weight='bold'>//</text></svg>">
+  <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='vendor/marked.min.js') }}"></script>
+  <script src="{{ url_for('static', filename='vendor/purify.min.js') }}"></script>
+  <script src="{{ url_for('static', filename='vendor/highlight.min.js') }}"></script>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="side-top">
+      <div class="brand">
+        <span class="sigil" aria-hidden="true">//</span>
+        <span class="brand-text" data-text="LOCAL//GRID">LOCAL//GRID</span>
+      </div>
+      <div id="linkInfo" class="link-info">LINK —</div>
+      <button id="newChat" class="btn primary wide" title="New chat (Ctrl+Shift+O)"><span>＋ New chat</span></button>
+      <input id="search" type="search" placeholder="Search chats…  (Ctrl+K)" autocomplete="off">
+    </div>
+    <nav id="convList" aria-label="Conversations"></nav>
+    <div class="side-bottom">
+      <button id="importBtn" class="btn ghost small" title="Import a chat or a backup (.json)"><span>⇪ Import</span></button>
+      <button id="backupBtn" class="btn ghost small" title="Download every chat in this browser as one .json backup"><span>⇩ Backup</span></button>
+      <button id="settingsBtn" class="btn ghost small" title="Settings"><span>⚙ Settings</span></button>
+      <button id="helpBtn" class="btn ghost small" title="Keyboard shortcuts (Ctrl+/)"><span>?</span></button>
+      <button id="logoutBtn" class="btn ghost small" title="Log out of this device"><span>⏻</span></button>
+      <input id="importInput" type="file" accept=".json,application/json" hidden>
+      <div class="side-note">Chats are stored only in this browser.</div>
+    </div>
+  </aside>
+  <div id="scrim"></div>
+
+  <main id="main">
+    <header id="topbar">
+      <button id="menuBtn" class="icon-btn" title="Chats" aria-label="Toggle chat list">☰</button>
+      <div class="title-wrap">
+        <div id="chatTitle" class="title">New chat</div>
+        <span id="personaBadge" class="badge" hidden></span>
+      </div>
+      <div class="top-right">
+        <div id="ctxMeter" class="ctx" hidden><span class="ctx-text"></span><span class="ctx-bar"><span class="ctx-fill"></span></span></div>
+        <button id="skillsBtn" class="chip-btn" title="Skill library (Ctrl+Shift+L)"><span class="lbl lbl-skills">SKILLS</span> <span id="skillsCount" class="count">0</span></button>
+        <div class="menu-wrap" id="toolsWrap" hidden>
+          <button id="toolsBtn" class="chip-btn" title="Tools (MCP) the model may use in this chat"><span class="lbl">TOOLS</span> <span id="toolsCount" class="count">0</span></button>
+          <div id="toolsMenu" class="menu tools-menu" hidden></div>
+        </div>
+        <select id="reasoningSelect" title="Reasoning effort for the next message" hidden></select>
+        <select id="modelSelect" title="Model used for the next message"></select>
+        <span id="serverDot" class="dot" title="Checking LM Studio…"></span>
+        <div class="menu-wrap">
+          <button id="chatMenuBtn" class="icon-btn" title="Chat actions" aria-label="Chat actions">⋮</button>
+          <div id="chatMenu" class="menu" hidden>
+            <button data-act="export-md">⇩ Download chat (.md)</button>
+            <button data-act="copy-md">⧉ Copy chat as Markdown</button>
+            <button data-act="export-json">⇩ Download chat (.json)</button>
+            <button data-act="export-code">⇩ Download all code (.zip)</button>
+            <hr>
+            <button data-act="summarize">⤳ Summarize &amp; continue in a new chat</button>
+            <button data-act="pin">⌖ Pin / unpin</button>
+            <button data-act="duplicate">⎘ Duplicate chat</button>
+            <button data-act="rename">✎ Rename chat</button>
+            <button data-act="delete" class="danger">✕ Delete chat</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <section id="messages" aria-live="polite">
+      <div id="empty" class="empty">
+        <div class="empty-mark" aria-hidden="true">
+          <svg viewBox="0 0 120 120" width="96" height="96">
+            <polygon points="30,4 90,4 116,30 116,90 90,116 30,116 4,90 4,30" fill="none" stroke="currentColor" stroke-width="2"/>
+            <polygon points="38,18 82,18 102,38 102,82 82,102 38,102 18,82 18,38" fill="none" stroke="var(--cyan)" stroke-width="1" stroke-dasharray="4 6"/>
+            <text x="60" y="72" text-anchor="middle" font-family="Share Tech Mono, monospace" font-size="34" fill="var(--cyan)">//</text>
+          </svg>
+        </div>
+        <h1 class="glitch" data-text="JACK IN">JACK IN</h1>
+        <p class="sub">What's the job, chummer?</p>
+        <div id="personaPicker" class="personas"></div>
+        <p id="personaDesc" class="persona-desc"></p>
+        <p class="hint">Drop files anywhere · paste screenshots · <kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>↑</kbd> edit last · <kbd>Ctrl</kbd>+<kbd>/</kbd> shortcuts</p>
+      </div>
+    </section>
+    <button id="scrollDown" class="scroll-down" title="Jump to latest" hidden>↓</button>
+
+    <footer id="composer">
+      <div id="ctxBanner" class="ctx-banner" hidden>
+        <span class="what">Context <span id="ctxPct">80</span>% full</span>
+        <span class="muted">— the model starts forgetting the beginning soon.</span>
+        <button id="summarizeBtn" type="button" class="btn primary small"><span>Summarize &amp; continue</span></button>
+        <button id="ctxDismiss" type="button" class="icon-btn" title="Hide">×</button>
+      </div>
+      <div id="editBanner" class="edit-banner" hidden>
+        <span class="what">Editing</span>
+        <span class="muted">— sending replaces this message and everything after it.</span>
+        <button id="cancelEdit" type="button" class="btn ghost small"><span>Cancel (Esc)</span></button>
+      </div>
+      <div id="activeSkills" class="chips active-skills" hidden></div>
+      <div id="attachments" class="chips"></div>
+      <div class="input-row">
+        <button id="attachBtn" class="icon-btn" title="Attach files (text, code, PDF, images)" aria-label="Attach files">⊕</button>
+        <input id="fileInput" type="file" multiple hidden>
+        <textarea id="input" rows="1" placeholder="Transmit to the model…" autocomplete="off"></textarea>
+        <button id="micBtn" class="icon-btn mic" title="Voice input (Ctrl+M)" aria-label="Voice input" hidden>🎙</button>
+        <button id="sendBtn" class="btn primary send" title="Send"><span>Send</span></button>
+      </div>
+      <div id="statusLine" class="status-line"></div>
+    </footer>
+  </main>
+</div>
+
+<div id="dropOverlay" hidden><div>DROP FILES TO UPLOAD</div></div>
+
+<dialog id="skillsDlg" class="skills-dlg" aria-label="Skill library">
+  <div class="sk-wrap">
+    <header class="sk-head">
+      <h2>// Skills</h2>
+      <div class="sk-search">
+        <input id="skQ" type="search" placeholder="Search skills by name, description or folder…" autocomplete="off" spellcheck="false">
+        <span id="skCount" class="sk-count"></span>
+      </div>
+      <button id="skRescan" type="button" class="icon-btn" title="Re-scan the skills folder">⟳</button>
+      <button id="skClose" type="button" class="icon-btn" title="Close (Esc)">✕</button>
+    </header>
+    <nav class="sk-bar">
+      <div id="skTabs" class="sk-tabs" role="tablist"></div>
+      <select id="skCatSelect" class="sk-catselect" aria-label="Folder"></select>
+      <label class="sk-sort">Sort
+        <select id="skSort">
+          <option value="relevance">Best match</option>
+          <option value="name">Name</option>
+          <option value="folder">Folder</option>
+          <option value="size">Size</option>
+        </select>
+      </label>
+    </nav>
+    <div class="sk-body">
+      <aside id="skTree" class="sk-tree" aria-label="Folders"></aside>
+      <section id="skList" class="sk-list" aria-label="Skills"></section>
+    </div>
+    <footer class="sk-foot">
+      <div id="skSelected" class="sk-selected"></div>
+      <div class="sk-foot-row">
+        <div id="skBudget" class="sk-budget"></div>
+        <span class="spacer"></span>
+        <span class="sk-keys muted">↑↓ move · Space select · → preview · F favorite · / search</span>
+        <button id="skClear" type="button" class="btn ghost small"><span>Clear selection</span></button>
+        <button id="skDone" type="button" class="btn primary small"><span>Done</span></button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
+<dialog id="settingsDlg">
+  <form method="dialog" id="settingsForm">
+    <h2>// Settings</h2>
+    <fieldset class="conn">
+      <legend>Connection to LM Studio</legend>
+      <label>Server URL <span class="muted">(host:port is enough)</span>
+        <input id="setUrl" type="text" spellcheck="false" autocomplete="off" placeholder="http://lmstudio-host:1234">
+      </label>
+      <label>API token <span id="tokenState" class="muted"></span>
+        <span class="pw">
+          <input id="setToken" type="password" spellcheck="false" autocomplete="new-password" placeholder="leave blank to keep the current token">
+          <button type="button" id="showToken" class="icon-btn" title="Show / hide">👁</button>
+        </span>
+      </label>
+      <div class="row conn-actions">
+        <label class="toggle"><input id="clearToken" type="checkbox"> No token (authentication off)</label>
+        <span class="spacer"></span>
+        <button type="button" id="testConn" class="btn ghost small"><span>Test connection</span></button>
+      </div>
+      <div id="connResult" class="conn-result"></div>
+      <small class="muted">Saved on the server (config.json), shared by every device. The token is never sent back to the browser.</small>
+    </fieldset>
+    <div class="row">
+      <label class="grow">Persona
+        <select id="setPersona"></select>
+      </label>
+      <button type="button" id="savePersona" class="btn ghost small" title="Save the prompt and temperature below — plus this chat's model, reasoning and tools — as a persona in this browser"><span>Save as persona…</span></button>
+      <button type="button" id="delPersona" class="btn ghost small danger" hidden><span>Delete</span></button>
+    </div>
+    <label>System prompt
+      <textarea id="setSystem" rows="5"></textarea>
+      <small class="muted">Changing it while a chat has messages starts a new chat.</small>
+    </label>
+    <div class="row">
+      <label class="grow">Temperature <span class="muted">(blank = model default, 0–1)</span>
+        <input id="setTemp" type="number" min="0" max="1" step="0.05" placeholder="model default">
+      </label>
+      <label class="grow">Max output tokens <span class="muted">(blank = no limit)</span>
+        <input id="setMaxTok" type="number" min="1" step="1" placeholder="no limit">
+      </label>
+    </div>
+    <div class="toggles">
+      <label class="toggle"><input id="setMarkdown" type="checkbox"> Render Markdown</label>
+      <label class="toggle"><input id="setReasoning" type="checkbox"> Show thinking</label>
+      <label class="toggle"><input id="setStats" type="checkbox"> Show stats</label>
+      <label class="toggle" title="Repairs text like 'NÃ£o' back into 'Não'"><input id="setFix" type="checkbox"> Fix broken accents</label>
+      <label class="toggle" title="Off: Enter adds a line, Ctrl+Enter sends"><input id="setEnter" type="checkbox"> Enter sends</label>
+      <label class="toggle" title="Scanlines, glow and glitch"><input id="setFx" type="checkbox"> Visual effects</label>
+    </div>
+    <label class="short">Text size
+      <select id="setFont">
+        <option value="s">Small</option>
+        <option value="m">Medium</option>
+        <option value="l">Large</option>
+        <option value="xl">Extra large</option>
+      </select>
+    </label>
+
+    <fieldset class="conn">
+      <legend>Tools (MCP servers)</legend>
+      <div id="mcpList" class="mcp-list"></div>
+      <div class="row">
+        <button type="button" id="mcpAdd" class="btn ghost small"><span>＋ Add server</span></button>
+        <span class="spacer"></span>
+      </div>
+      <div id="mcpEditor" class="mcp-editor" hidden>
+        <div class="row">
+          <label class="grow">Name <input id="mcpName" type="text" placeholder="Web search" autocomplete="off"></label>
+          <label class="grow">Type
+            <select id="mcpKind">
+              <option value="url">Server URL (sent with each request)</option>
+              <option value="plugin">Configured in LM Studio's mcp.json</option>
+            </select>
+          </label>
+        </div>
+        <label class="mcp-plugin">Plugin id <span class="muted">(e.g. mcp/playwright — the key from LM Studio's mcp.json)</span>
+          <input id="mcpId" type="text" spellcheck="false" autocomplete="off" placeholder="mcp/playwright">
+        </label>
+        <div class="row mcp-url">
+          <label class="grow">URL <input id="mcpUrl" type="text" spellcheck="false" autocomplete="off" placeholder="https://example.com/mcp"></label>
+          <label class="grow">Label <span class="muted">(how LM Studio names it)</span><input id="mcpLabel" type="text" spellcheck="false" autocomplete="off"></label>
+        </div>
+        <div class="mcp-url">
+          <div class="muted small-label">Headers <span class="muted">(e.g. Authorization — saved values stay on the server; leave blank to keep)</span></div>
+          <div id="mcpHeaders" class="mcp-headers"></div>
+          <button type="button" id="mcpAddHeader" class="btn ghost small"><span>＋ Header</span></button>
+        </div>
+        <label>Description <span class="muted">(optional, shown as a tooltip)</span><input id="mcpDesc" type="text" autocomplete="off"></label>
+        <label>Allowed tools <span class="muted">(comma-separated; empty = all)</span>
+          <input id="mcpAllowed" type="text" spellcheck="false" autocomplete="off">
+        </label>
+        <div id="mcpToolPick" class="mcp-toolpick"></div>
+        <label class="toggle"><input id="mcpDefault" type="checkbox"> On by default in new chats</label>
+        <div id="mcpResult" class="conn-result"></div>
+        <div class="row">
+          <button type="button" id="mcpTest" class="btn ghost small mcp-url"><span>Test &amp; list tools</span></button>
+          <span class="spacer"></span>
+          <button type="button" id="mcpCancel" class="btn ghost small"><span>Cancel</span></button>
+          <button type="button" id="mcpSave" class="btn primary small"><span>Save server</span></button>
+        </div>
+      </div>
+      <small class="muted">Saved in config.json on the server right away. LM Studio must allow MCP: Server settings → “Allow calling servers from mcp.json” and, for URL servers, “Allow per-request MCPs”.</small>
+    </fieldset>
+
+    <fieldset class="conn">
+      <legend>Voice</legend>
+      <div id="voiceStatus" class="conn-result"></div>
+      <div class="row">
+        <label class="grow">Read aloud with
+          <select id="setTtsEngine">
+            <option value="kokoro">Kokoro (local, on the server)</option>
+            <option value="browser">Browser voice</option>
+          </select>
+        </label>
+        <label class="grow">Speed <span id="speedVal" class="muted">1.0×</span>
+          <input id="setTtsSpeed" type="range" min="0.6" max="1.6" step="0.05">
+        </label>
+      </div>
+      <div class="row">
+        <label class="grow">Portuguese voice <select id="setVoicePt"></select></label>
+        <label class="grow">English voice <select id="setVoiceEn"></select></label>
+        <button type="button" id="testVoice" class="btn ghost small"><span>▶ Test</span></button>
+      </div>
+      <label class="short">Voice input language
+        <select id="setSttLang">
+          <option value="">Detect automatically</option>
+          <option value="pt">Portuguese</option>
+          <option value="en">English</option>
+        </select>
+      </label>
+    </fieldset>
+
+    <fieldset class="conn">
+      <legend>Storage in this browser</legend>
+      <div id="storageInfo" class="conn-result"></div>
+      <div class="row">
+        <button type="button" id="stripOldImages" class="btn ghost small"><span>Remove images older than 7 days</span></button>
+        <button type="button" id="stripAllImages" class="btn ghost small danger"><span>Remove all stored images</span></button>
+      </div>
+      <small class="muted">Removing images keeps the chats and file names; the pictures themselves are deleted from this browser.</small>
+    </fieldset>
+
+    <fieldset class="conn">
+      <legend>Account</legend>
+      <div class="row">
+        <label class="grow">Current password <input id="pwCurrent" type="password" autocomplete="current-password"></label>
+        <label class="grow">New password <input id="pwNew" type="password" autocomplete="new-password" minlength="8"></label>
+        <button type="button" id="changePw" class="btn ghost small"><span>Change password</span></button>
+      </div>
+      <div id="pwResult" class="conn-result"></div>
+      <small class="muted">Changing the password logs out every other device.</small>
+    </fieldset>
+    <div class="dlg-actions">
+      <button type="button" id="resetSettings" class="btn ghost small"><span>Reset to config.json</span></button>
+      <span class="spacer"></span>
+      <button value="cancel" class="btn ghost"><span>Cancel</span></button>
+      <button id="saveSettings" value="save" class="btn primary"><span>Save</span></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="helpDlg">
+  <form method="dialog" class="help">
+    <h2>// Shortcuts</h2>
+    <table>
+      <tr><td><kbd>Enter</kbd></td><td>Send (Ctrl+Enter always sends)</td></tr>
+      <tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>New line</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Stop generating · cancel editing</td></tr>
+      <tr><td><kbd>↑</kbd> in empty box</td><td>Edit your last message</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>New chat</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Search chats</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd></td><td>Copy the last code block</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>M</kbd></td><td>Start / stop voice input</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></td><td>Skill library</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>This help</td></tr>
+    </table>
+    <p class="muted">Files: drop anywhere, paste screenshots, or use ⊕. Text files in Windows-1252 or UTF-16 are converted automatically.</p>
+    <div class="dlg-actions"><span class="spacer"></span><button class="btn primary"><span>Close</span></button></div>
+  </form>
+</dialog>
+
+<div id="toast" role="status"></div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+{
+  "url": "http://localhost:1234/api/v1/chat",
+  "model": "huihui-qwen3.8-27b-abliterated",
+  "token": "token",
+  "connect_timeout": 10,
+  "response_timeout": null,
+  "max_file_bytes": 524288,
+  "max_image_bytes": 10485760,
+  "max_pdf_bytes": 20971520,
+  "max_audio_bytes": 26214400,
+  "max_output_tokens": null,
+  "temperature": null,
+  "markdown": true,
+  "show_stats": false,
+  "show_reasoning": true,
+  "fix_encoding": true,
+  "personas_dir": "personas",
+  "skills_dir": "skills",
+  "integrations": [],
+  "tts": {
+    "enabled": true,
+    "voice_pt": "pf_dora",
+    "voice_en": "af_heart",
+    "speed": 1.0,
+    "device": null
+  },
+  "stt": {
+    "enabled": true,
+    "model": "small",
+    "device": "cpu",
+    "compute_type": "int8",
+    "language": null
+  },
+  "password_hash": null,
+  "host": "0.0.0.0",
+  "port": 5000,
+  "https": false,
+  "ssl_cert": null,
+  "ssl_key": null
+}
